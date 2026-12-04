@@ -18,7 +18,11 @@ if TYPE_CHECKING:
 
 __all__ = ["Series", "Volume", "SeriesResult", "Report"]
 
-_NIFTI_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "float32", "float64"}
+_NIFTI_DTYPES = {
+    "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",
+    "float32", "float64", "complex64", "complex128",
+}  # fmt: skip
+_EXTENSIONS = {"gzip": ".nii.gz", "zstd": ".nii.zst", "none": ".nii"}
 
 #: How colour voxels are stored, as nibabel does for NIfTI RGBA data.
 RGBA = np.dtype([("R", "u1"), ("G", "u1"), ("B", "u1"), ("A", "u1")])
@@ -105,8 +109,9 @@ class Volume:
     def save(self, path: str | os.PathLike[str], **options: Any) -> Path:
         """Write this volume to ``path`` and return the path written.
 
-        A name ending in ``.nii`` is written uncompressed and ``.nii.gz`` compressed;
-        any other name gets the extension for the ``compression`` setting. With the
+        A name ending in ``.nii`` is written uncompressed, ``.nii.gz`` with gzip and
+        ``.nii.zst`` with Zstandard; any other name gets the extension for the
+        ``compression`` setting. With the
         ``sidecar`` setting on, ``meta`` is written next to it as ``.json``. Diffusion
         volumes also get ``.bval`` and ``.bvec`` files.
         ``options`` override settings for this call (``gzip_level``, ``sidecar``, ...).
@@ -116,9 +121,9 @@ class Volume:
 
         resolved = _settings.resolve(None, options)
         path = Path(path)
-        if not path.name.endswith((".nii", ".nii.gz")):
-            extension = ".nii.gz" if resolved.compression == "gzip" else ".nii"
-            path = path.with_name(path.name + extension)
+        if not path.name.endswith(tuple(_EXTENSIONS.values())):
+            path = path.with_name(path.name + _EXTENSIONS[resolved.compression])
+        compression = next(c for c, ext in _EXTENSIONS.items() if path.name.endswith(ext))
 
         data = np.asarray(self.data)
         if data.dtype == RGBA:
@@ -138,10 +143,10 @@ class Volume:
             list(data.shape),
             affine.tolist(),
             self.tr_te,
-            path.name.endswith(".gz"),
-            resolved.gzip_level,
+            compression,
+            resolved,
         )
-        stem = path.name.removesuffix(".gz").removesuffix(".nii")
+        stem = path.name.removesuffix(_EXTENSIONS[compression])
         if resolved.sidecar and self.meta:
             with open(path.with_name(stem + ".json"), "w", encoding="utf-8") as f:
                 json.dump(self.meta, f, indent=2, ensure_ascii=False)

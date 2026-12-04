@@ -1,5 +1,5 @@
-//! NIfTI-1 writer: the 348-byte header plus voxel data, gzip-compressed on all cores
-//! (see [`super::gzip`]) when `compression` is `gzip`.
+//! NIfTI-1 writer: the 348-byte header plus voxel data, compressed on all cores (see
+//! [`crate::compress`]).
 //!
 //! The header matches what dicom2nifti produced through nibabel: the affine in the
 //! sform (code 2), the qform parameters filled in but marked unknown (code 0), spatial
@@ -8,13 +8,12 @@
 //! Also the FSL-style `.bval` / `.bvec` text files for diffusion series
 //! (`common.write_bval_file`, `write_bvec_file`).
 
-use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use crate::config::Compression;
-use crate::dicom::sort::Affine;
+use crate::affine::Affine;
+use crate::compress::{self, WriteOptions};
+use crate::dtype::DType;
 use crate::error::{Error, Result};
-use crate::result::DType;
 
 #[cfg(target_endian = "big")]
 compile_error!(
@@ -48,6 +47,11 @@ fn datatype(dtype: DType) -> (i16, i16) {
         DType::I8 => (256, 8),
         DType::U16 => (512, 16),
         DType::U32 => (768, 32),
+        DType::C64 => (32, 64),
+        DType::Rgb => (128, 24),
+        DType::I64 => (1024, 64),
+        DType::U64 => (1280, 64),
+        DType::C128 => (1792, 128),
         DType::Rgba => (2304, 32),
     }
 }
@@ -182,13 +186,9 @@ pub fn header(image: &Image<'_>) -> Result<[u8; VOX_OFFSET]> {
     Ok(h)
 }
 
-/// Writes a `.nii` or `.nii.gz` file.
-pub fn write(
-    path: &Path,
-    image: &Image<'_>,
-    compression: Compression,
-    gzip_level: u8,
-) -> Result<()> {
+/// Writes a single-file NIfTI image (`.nii`, `.nii.gz`, `.nii.zst`), compressed as
+/// `options` say.
+pub fn write(path: &Path, image: &Image<'_>, options: &WriteOptions) -> Result<()> {
     let (_, bitpix) = datatype(image.dtype);
     let expected = image.shape.iter().product::<usize>() * (bitpix as usize / 8);
     if image.bytes.len() != expected {
@@ -203,20 +203,8 @@ pub fn write(
         });
     }
     let header = header(image)?;
-    let file = BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
-    match compression {
-        Compression::None => {
-            let mut out = file;
-            out.write_all(&header)?;
-            out.write_all(image.bytes)?;
-            out.flush()?;
-        }
-        Compression::Gzip => {
-            let mut out = file;
-            super::gzip::write(&mut out, &[&header, image.bytes], gzip_level)?;
-            out.flush()?;
-        }
-    }
+    // The header is its own part, so in an indexed gzip file it can be read alone.
+    compress::write_file(path, &[&header, image.bytes], options)?;
     Ok(())
 }
 
@@ -258,6 +246,13 @@ mod tests {
         [0.0, 0.0, 2.0, 30.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
+
+    fn plain() -> WriteOptions {
+        WriteOptions {
+            compression: compress::Compression::None,
+            ..WriteOptions::default()
+        }
+    }
 
     fn le_i16(h: &[u8], at: usize) -> i16 {
         i16::from_le_bytes([h[at], h[at + 1]])
@@ -327,7 +322,7 @@ mod tests {
             affine: &AFFINE,
             tr_te: None,
         };
-        assert!(write(&dir.path().join("x.nii"), &image, Compression::None, 6).is_err());
+        assert!(write(&dir.path().join("x.nii"), &image, &plain()).is_err());
     }
 
     #[test]
@@ -342,13 +337,13 @@ mod tests {
             affine: &AFFINE,
             tr_te: None,
         };
-        write(&path, &image, Compression::None, 6).unwrap();
+        write(&path, &image, &plain()).unwrap();
         let written = std::fs::read(&path).unwrap();
         assert_eq!(written.len(), 352 + 4);
         assert_eq!(&written[352..], &bytes);
 
         let gz = dir.path().join("x.nii.gz");
-        write(&gz, &image, Compression::Gzip, 6).unwrap();
+        write(&gz, &image, &WriteOptions::default()).unwrap();
         assert_eq!(&std::fs::read(&gz).unwrap()[..2], &[0x1f, 0x8b]);
     }
 }

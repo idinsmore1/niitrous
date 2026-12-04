@@ -294,6 +294,7 @@ fn resample_uneven_spacing(
         settings.resample_padding,
         settings.resample_spline_order,
     )
+    .map_err(Error::from)
 }
 
 fn no_files() -> Error {

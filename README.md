@@ -71,8 +71,10 @@ then the file, then `settings.override(...)`, then arguments to the call.
 | `resample` | `false` | resample gantry-tilted or unevenly spaced 3D volumes to a regular grid (needs `validate_orthogonal` / `validate_slice_increment` off) |
 | `resample_padding` | `0` | fill value for resampled voxels outside the volume |
 | `resample_spline_order` | `0` | 0 nearest, 1 linear, 3 cubic |
-| `compression` | `"gzip"` | `"gzip"` (`.nii.gz`) or `"none"` (`.nii`) |
+| `compression` | `"gzip"` | `"gzip"` (`.nii.gz`), `"zstd"` (`.nii.zst`; faster to read, but not understood by FSL or SPM) or `"none"` (`.nii`) |
 | `gzip_level` | `6` | 1 (fastest) to 9 (smallest) |
+| `gzip_indexed` | `true` | write `.nii.gz` as independent gzip members, which niitrous reads back in parallel; still ordinary gzip to other tools. `false` writes a single member |
+| `zstd_level` | `3` | 1 (fastest) to 22 (smallest) |
 | `output_naming` | `"{series_number}_{series_description_normalized}"` | file name template |
 | `sidecar` | `true` | write a JSON sidecar next to each NIfTI |
 | `sidecar_per_instance` | `true` | include headers that differ between slices |
@@ -154,7 +156,8 @@ Layout:
 
 | Path | What |
 |---|---|
-| `crates/niitrous-core` | the engine; pure Rust |
+| `crates/niitrous-io` | image layer: voxel types, affines, compression, NIfTI files, reorientation, resampling; no DICOM. Pure Rust except the optional `zstd` feature |
+| `crates/niitrous-core` | the DICOM conversion engine; pure Rust, built on `niitrous-io` |
 | `crates/niitrous-cli` | the `niitrous` command (library + binary) |
 | `crates/niitrous-py` | PyO3 extension module `niitrous._core` |
 | `python/niitrous` | the Python package: public API, result and exception classes |
@@ -201,13 +204,13 @@ Each Rust module's doc comment lists the dicom2nifti functions it replaces.
 | `common.py` sorting, affine | `dicom/sort.rs` | done |
 | `common.py` validation | `dicom/validate.rs` | done |
 | `convert_generic.py` | `vendor/generic.rs` | done |
-| `image_reorientation.py`, `image_volume.py` | `nifti/reorient.rs` | done |
-| nibabel writing, bval/bvec | `nifti/write.rs`, `nifti/gzip.rs` | done |
+| `image_reorientation.py`, `image_volume.py` | `niitrous-io`: `nifti/reorient.rs` | done |
+| nibabel writing, bval/bvec | `niitrous-io`: `nifti/write.rs`, `compress/gzip.rs` | done |
 | `convert_siemens.py` | `vendor/siemens.rs` | done |
 | `convert_ge.py` | `vendor/ge.rs` | done |
 | `convert_philips.py` | `vendor/philips.rs` | done |
 | `convert_hitachi.py` | `vendor/hitachi.rs` | done (anatomical only, as in dicom2nifti) |
-| `resample.py` | `resample.rs` | done (3D only; no scipy needed) |
+| `resample.py` | `niitrous-io`: `resample.rs` | done (3D only; no scipy needed) |
 
 Each entry in `NOT_PORTED` in `tests/test_parity.py` is an expected failure; taking one
 out is the acceptance test for porting that kind of series.
@@ -218,6 +221,9 @@ Known differences from dicom2nifti:
   `niitrous.compat`) for the same voxel order and affine.
 - Enhanced Philips anatomical series come out 3D, not 4D with a time axis of length one.
 - gzip output is written at level 6 (nibabel: 1), so files are smaller.
+- `.nii.gz` files are written as many small gzip members rather than one (see
+  `gzip_indexed`). Every gzip reader sees the same bytes; niitrous itself can inflate
+  the members in parallel and jump to any of them.
 - GE 4D series in implicit VR get `.bval` / `.bvec` files only when a b-value is
   non-zero. dicom2nifti misreads the b-value there and writes them for every such
   series, fMRI included.

@@ -8,6 +8,7 @@ description = "Command-line interface for niitrous"
 
 [features]
 codecs = ["niitrous-core/codecs"]
+zstd = ["niitrous-core/zstd"]
 
 [lib]
 name = "niitrous_cli"

@@ -16,7 +16,7 @@ any setting can also be passed to a call as a keyword argument.
 
 from . import compat, config, exceptions, settings
 from ._api import convert, normalize_name, read, scan
-from ._core import HAS_CODECS, Settings, __version__
+from ._core import HAS_CODECS, HAS_ZSTD, Settings, __version__
 from ._types import Report, Series, SeriesResult, Volume
 from .exceptions import (
     ConfigError,
@@ -46,5 +46,6 @@ __all__ = [
     "compat",
     "exceptions",
     "HAS_CODECS",
+    "HAS_ZSTD",
     "__version__",
 ]

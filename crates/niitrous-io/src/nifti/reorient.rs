@@ -6,10 +6,10 @@
 
 use rayon::prelude::*;
 
-use crate::config::Orientation;
-use crate::dicom::sort::Affine;
+use crate::affine::Affine;
+use crate::dtype::VoxelData;
 use crate::error::{Error, Result};
-use crate::result::VoxelData;
+use crate::orient::Orientation;
 
 /// The inverse of the upper-left 3x3 of an affine.
 fn invert_3x3(a: &Affine) -> Option<[[f64; 3]; 3]> {
@@ -185,7 +185,7 @@ pub fn reorient(
 /// `common.is_orthogonal_nifti`: whether the third axis is perpendicular to the first
 /// two, within tolerance.
 pub fn is_orthogonal(affine: &Affine) -> bool {
-    use crate::dicom::sort::{allclose, cross, norm, scale};
+    use crate::affine::{allclose, cross, norm, scale};
     let column = |c: usize| {
         let v = [affine[0][c], affine[1][c], affine[2][c]];
         scale(v, 1.0 / norm(v))

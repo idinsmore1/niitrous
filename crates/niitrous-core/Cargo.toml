@@ -13,6 +13,8 @@ default = []
 # sources. The pure-Rust `openjp2` port is not used: it frees a null pointer on
 # dicom2nifti's own JPEG 2000 test files.
 codecs = ["dicom-pixeldata/openjpeg-sys", "dicom-pixeldata/charls"]
+# Zstandard output (`compression = "zstd"`); the codec is C, from bundled sources.
+zstd = ["niitrous-io/zstd"]
 
 [dependencies]
 bytemuck.workspace = true
@@ -20,9 +22,7 @@ dicom-core.workspace = true
 dicom-dictionary-std.workspace = true
 dicom-object.workspace = true
 dicom-pixeldata.workspace = true
-crc32fast.workspace = true
-flate2.workspace = true
-ndarray.workspace = true
+niitrous-io.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

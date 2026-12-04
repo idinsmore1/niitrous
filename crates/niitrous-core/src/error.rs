@@ -158,6 +158,17 @@ impl Error {
     }
 }
 
+impl From<niitrous_io::Error> for Error {
+    fn from(e: niitrous_io::Error) -> Self {
+        match e {
+            niitrous_io::Error::Unsupported { code, message } => {
+                Self::Unsupported { code, message }
+            }
+            niitrous_io::Error::Io(e) => Self::Io(e),
+        }
+    }
+}
+
 impl From<ValidationError> for Error {
     fn from(e: ValidationError) -> Self {
         Self::Validation(e)

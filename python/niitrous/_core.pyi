@@ -5,6 +5,7 @@ from typing import Any, Literal, final
 
 __version__: str
 HAS_CODECS: bool
+HAS_ZSTD: bool
 DEFAULT_NAMING: str
 NAMING_PLACEHOLDERS: list[str]
 IDENTIFYING_KEYWORDS: list[str]
@@ -33,8 +34,10 @@ class Settings:
     resample_padding: float
     resample_spline_order: int
     # Output
-    compression: Literal["gzip", "none"]
+    compression: Literal["gzip", "zstd", "none"]
     gzip_level: int
+    gzip_indexed: bool
+    zstd_level: int
     output_naming: str
     sidecar: bool
     sidecar_per_instance: bool
@@ -71,8 +74,8 @@ def write_nifti(
     shape: list[int],
     affine: list[list[float]],
     tr_te: tuple[float, float] | None,
-    gzip: bool,
-    gzip_level: int,
+    compression: str,
+    settings: Settings,
 ) -> None: ...
 def write_diffusion(
     bval_path: str, bvec_path: str, bvals: list[float], bvecs: list[list[float]]

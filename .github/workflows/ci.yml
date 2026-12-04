@@ -23,8 +23,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --features niitrous-core/codecs -- -D warnings
-      - run: cargo test --workspace --features niitrous-core/codecs
+      - run: cargo clippy --workspace --all-targets --features niitrous-core/codecs,niitrous-core/zstd -- -D warnings
+      - run: cargo test --workspace --features niitrous-core/codecs,niitrous-core/zstd
 
   python:
     runs-on: ${{ matrix.os }}

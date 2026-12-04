@@ -16,11 +16,13 @@ doctest = false
 
 [features]
 codecs = ["niitrous-core/codecs", "niitrous-cli/codecs"]
+zstd = ["niitrous-core/zstd", "niitrous-cli/zstd", "niitrous-io/zstd"]
 
 [dependencies]
 niitrous-cli.workspace = true
 niitrous-core.workspace = true
-# For handing voxel data to Python without a copy, once `read` is implemented.
+niitrous-io.workspace = true
+# For handing voxel data to Python without a copy.
 numpy.workspace = true
 pyo3.workspace = true
 serde_json.workspace = true

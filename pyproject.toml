@@ -26,7 +26,14 @@ niitrous = "niitrous.cli:main"
 
 [dependency-groups]
 # pydicom writes the synthetic series the tests convert.
-dev = ["maturin>=1.9,<2", "pytest>=8", "nibabel", "pydicom>=3"]
+# backports.zstd lets nibabel read `.nii.zst` before Python 3.14, to check ours.
+dev = [
+    "maturin>=1.9,<2",
+    "pytest>=8",
+    "nibabel",
+    "pydicom>=3",
+    "backports.zstd; python_version >= \"3.11\" and python_version < \"3.14\"",
+]
 # Reference implementation, for bench/bench_vs_legacy.py: `uv sync --group bench`
 bench = ["dicom2nifti>=2.6", "nibabel"]
 
@@ -34,7 +41,7 @@ bench = ["dicom2nifti>=2.6", "nibabel"]
 manifest-path = "crates/niitrous-py/Cargo.toml"
 module-name = "niitrous._core"
 python-source = "python"
-features = ["codecs"]
+features = ["codecs", "zstd"]
 
 [tool.uv]
 # Rebuild the extension when Rust sources change.

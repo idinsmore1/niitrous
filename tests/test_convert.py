@@ -203,8 +203,61 @@ def test_volume_save_round_trip(series_dir, tmp_path):
     made = nt.Volume(data=np.arange(24, dtype=np.float32).reshape(2, 3, 4), affine=np.eye(4))
     loaded = nibabel.load(made.save(tmp_path / "made.nii.gz"))
     assert np.array_equal(np.asanyarray(loaded.dataobj), made.data)
-    with pytest.raises(TypeError, match="complex"):
-        nt.Volume(data=np.zeros((2, 2, 2), dtype=complex), affine=np.eye(4)).save(tmp_path / "c")
+    # Every element type NIfTI stores, and both gzip layouts, read back in nibabel.
+    for dtype in ("int64", "uint64", "complex64", "complex128"):
+        values = (np.arange(8).reshape(2, 2, 2) * (1 + 2j if "complex" in dtype else 3)).astype(dtype)
+        for indexed in (True, False):
+            written = nt.Volume(data=values, affine=np.eye(4)).save(
+                tmp_path / f"{dtype}-{indexed}.nii.gz", gzip_indexed=indexed
+            )
+            loaded = nibabel.load(written)
+            assert loaded.get_data_dtype() == values.dtype
+            assert np.array_equal(np.asanyarray(loaded.dataobj), values)
+    with pytest.raises(TypeError, match="float16"):
+        nt.Volume(data=np.zeros((2, 2, 2), dtype=np.float16), affine=np.eye(4)).save(tmp_path / "c")
+
+
+def test_indexed_gzip_is_ordinary_gzip(tmp_path):
+    """The default `.nii.gz` layout is many gzip members; other tools read it as one file."""
+    import gzip
+    import subprocess
+
+    nibabel = pytest.importorskip("nibabel")
+    # Larger than one 1 MiB block, so the file has several members.
+    data = (np.arange(160 * 160 * 60, dtype=np.int32) % 4099).astype(np.int16).reshape(160, 160, 60)
+    volume = nt.Volume(data=data, affine=np.diag([2.0, 2.0, 3.0, 1.0]))
+    indexed = volume.save(tmp_path / "indexed.nii.gz")
+    single = volume.save(tmp_path / "single.nii.gz", gzip_indexed=False)
+    plain = volume.save(tmp_path / "plain.nii")
+
+    raw = indexed.read_bytes()
+    assert raw.count(b"\x1f\x8b\x08\x04") >= 3 and raw[12:14] == b"NT"
+    assert single.read_bytes()[:4] == b"\x1f\x8b\x08\x00"
+    assert gzip.decompress(raw) == gzip.decompress(single.read_bytes()) == plain.read_bytes()
+    for path in (indexed, single):
+        loaded = nibabel.load(path)
+        assert np.array_equal(np.asanyarray(loaded.dataobj), data)
+        assert np.allclose(loaded.affine, volume.affine)
+    system = subprocess.run(["gzip", "-dc", indexed], capture_output=True, check=False)
+    if system.returncode == 0:  # no gzip on some Windows runners
+        assert system.stdout == plain.read_bytes()
+
+
+@pytest.mark.skipif(not nt.HAS_ZSTD, reason="built without zstd")
+def test_zstd_output(tmp_path):
+    nibabel = pytest.importorskip("nibabel")
+    data = np.arange(24, dtype=np.int16).reshape(2, 3, 4)
+    volume = nt.Volume(data=data, affine=np.eye(4))
+    named = volume.save(tmp_path / "named.nii.zst")
+    by_setting = volume.save(tmp_path / "setting", compression="zstd", zstd_level=19)
+    assert by_setting.name == "setting.nii.zst"
+    for path in (named, by_setting):
+        assert path.read_bytes()[:4] == b"\x28\xb5\x2f\xfd"
+        try:
+            loaded = nibabel.load(path)
+        except Exception as error:  # nibabel needs Python 3.14 or backports.zstd for .zst
+            pytest.skip(f"nibabel cannot read zstd here: {error}")
+        assert np.array_equal(np.asanyarray(loaded.dataobj), data)
 
 
 def test_compat(series_dir, tmp_path):

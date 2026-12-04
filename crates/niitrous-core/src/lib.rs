@@ -17,8 +17,6 @@ pub mod config;
 pub mod dicom;
 pub mod error;
 pub mod naming;
-pub mod nifti;
-pub mod resample;
 pub mod result;
 pub mod sidecar;
 pub mod vendor;
@@ -33,6 +31,7 @@ pub use config::Settings;
 use config::{Compression, OnError, Orientation};
 use dicom::read::{self, Header};
 pub use error::{Error, Result, ValidationCode, ValidationError};
+pub use niitrous_io::{each_voxel_type, map_voxel_type, nifti, resample};
 pub use result::{DType, Outputs, Series, SeriesOutcome, Volume, VoxelData};
 use sidecar::Provenance;
 pub use vendor::Vendor;
@@ -258,7 +257,7 @@ pub fn write_volume(
         affine: &volume.affine,
         tr_te: volume.tr_te,
     };
-    nifti::write::write(&nifti, &image, settings.compression, settings.gzip_level)?;
+    nifti::write::write(&nifti, &image, &settings.write_options())?;
     let sidecar = if settings.sidecar {
         let path = out_dir.join(format!("{stem}.json"));
         let file = std::io::BufWriter::new(std::fs::File::create(&path)?);

@@ -21,36 +21,8 @@ pub const ENV_CONFIG: &str = "NIITROUS_CONFIG";
 /// Keys allowed in the settings file that are not settings.
 const IGNORED_KEYS: [&str; 1] = ["$schema"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Orientation {
-    /// Reorient data and affine so voxels are stored left-anterior-superior (dicom2nifti's
-    /// `reorient=True`).
-    #[serde(rename = "LAS")]
-    Las,
-    /// Right-anterior-superior ("RAS+"): voxel axes run towards the patient's right,
-    /// front and head. The default, and what most neuroimaging tools assume.
-    #[serde(rename = "RAS")]
-    Ras,
-    /// Keep the slice order and axes as acquired (dicom2nifti's `reorient=False`).
-    #[serde(rename = "native")]
-    Native,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Compression {
-    Gzip,
-    None,
-}
-
-impl Compression {
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Gzip => ".nii.gz",
-            Self::None => ".nii",
-        }
-    }
-}
+pub use niitrous_io::compress::Compression;
+pub use niitrous_io::orient::Orientation;
 
 /// What `convert` does when one series out of several fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +79,12 @@ pub struct Settings {
     pub compression: Compression,
     /// gzip level, 1 (fastest) to 9 (smallest).
     pub gzip_level: u8,
+    /// Write `.nii.gz` as independent gzip members, which niitrous reads back in
+    /// parallel and can seek in. Still an ordinary gzip file to every other reader.
+    /// Off writes a single member, as earlier versions did.
+    pub gzip_indexed: bool,
+    /// Zstandard level, 1 (fastest) to 22 (smallest), for `compression = "zstd"`.
+    pub zstd_level: u8,
     /// Filename template, without extension. See [`naming::PLACEHOLDERS`].
     pub output_naming: String,
     /// Write a JSON sidecar with the DICOM headers next to each NIfTI.
@@ -142,6 +120,8 @@ impl Default for Settings {
             resample_spline_order: 0,
             compression: Compression::Gzip,
             gzip_level: 6,
+            gzip_indexed: true,
+            zstd_level: 3,
             output_naming: naming::DEFAULT_TEMPLATE.to_owned(),
             sidecar: true,
             sidecar_per_instance: true,
@@ -273,12 +253,28 @@ impl Settings {
         Ok(())
     }
 
+    /// How image files are compressed, for the writers in `niitrous-io`.
+    pub fn write_options(&self) -> niitrous_io::WriteOptions {
+        niitrous_io::WriteOptions {
+            compression: self.compression,
+            gzip_level: self.gzip_level,
+            gzip_indexed: self.gzip_indexed,
+            zstd_level: self.zstd_level,
+        }
+    }
+
     /// Checks the constraints that the types alone do not express.
     pub fn validate(&self) -> Result<()> {
         if !(1..=9).contains(&self.gzip_level) {
             return Err(Error::Config(format!(
                 "invalid value for `gzip_level`: {} is not between 1 and 9",
                 self.gzip_level
+            )));
+        }
+        if !(1..=22).contains(&self.zstd_level) {
+            return Err(Error::Config(format!(
+                "invalid value for `zstd_level`: {} is not between 1 and 22",
+                self.zstd_level
             )));
         }
         if self.resample_spline_order > 5 {

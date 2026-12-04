@@ -255,7 +255,8 @@ pub fn do_scaling(data: VoxelData, slope: f64, intercept: f64) -> VoxelData {
             v.iter_mut()
                 .for_each(|x| *x = *x * slope as f32 + intercept as f32);
         }
-        VoxelData::F64(_) | VoxelData::Rgba(_) => {}
+        // `dtype` above is never one of the remaining types.
+        _ => {}
     }
     data
 }

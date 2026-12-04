@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/niitrous-core", "crates/niitrous-cli", "crates/niitrous-py"]
+members = ["crates/niitrous-io", "crates/niitrous-core", "crates/niitrous-cli", "crates/niitrous-py"]
 # `cargo build/test` at the root skips the Python extension, which needs maturin.
-default-members = ["crates/niitrous-core", "crates/niitrous-cli"]
+default-members = ["crates/niitrous-io", "crates/niitrous-core", "crates/niitrous-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,9 +12,11 @@ license = "MIT"
 description = "Fast DICOM to NIfTI conversion"
 
 [workspace.dependencies]
+niitrous-io = { path = "crates/niitrous-io" }
 niitrous-core = { path = "crates/niitrous-core" }
 niitrous-cli = { path = "crates/niitrous-cli" }
 
+bzip2 = "0.6"
 bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 clap = { version = "4.6", features = ["derive"] }
 dicom-core = "0.10"
@@ -23,7 +25,6 @@ dicom-object = "0.10"
 dicom-pixeldata = { version = "0.10", features = ["ndarray"] }
 crc32fast = "1.4"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-ndarray = "0.17"
 numpy = "0.30"
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
 rayon = "1.12"
@@ -32,6 +33,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
 thiserror = "2"
 unicode-normalization = "0.1"
+zstd = { version = "0.13", features = ["zstdmt"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

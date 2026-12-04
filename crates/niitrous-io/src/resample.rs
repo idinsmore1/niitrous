@@ -19,9 +19,9 @@
 
 use rayon::prelude::*;
 
-use crate::dicom::sort::{Affine, cross, norm, scale};
+use crate::affine::{Affine, cross, norm, scale};
+use crate::dtype::{DType, VoxelData};
 use crate::error::{Error, Result};
-use crate::result::{DType, VoxelData};
 
 /// How far outside the input, in voxels, a coordinate may fall and still be treated as
 /// lying on its outer face.
@@ -335,8 +335,16 @@ pub fn resample(
     let first = images
         .first()
         .ok_or_else(|| unsupported("nothing to resample"))?;
-    if images.iter().any(|i| i.data.dtype() == DType::Rgba) {
+    if images.iter().any(|i| i.data.dtype().is_colour()) {
         return Err(unsupported("colour images cannot be resampled"));
+    }
+    if images
+        .iter()
+        .any(|i| matches!(i.data.dtype(), DType::I64 | DType::U64) || i.data.dtype().is_complex())
+    {
+        return Err(unsupported(
+            "64-bit integer and complex images cannot be resampled",
+        ));
     }
     let voxel_size = voxel_size.unwrap_or_else(|| {
         images
@@ -412,7 +420,7 @@ pub fn resample(
                     $(VoxelData::$variant(v) => VoxelData::$variant(affine_transform(
                         v, image.shape, matrix, offset, out_shape, order, padding,
                     )),)*
-                    VoxelData::Rgba(_) => unreachable!("colour images are refused above"),
+                    _ => unreachable!("other voxel types are refused above"),
                 }
             };
         }

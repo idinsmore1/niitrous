@@ -1,0 +1,29 @@
+[package]
+name = "niitrous-io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Reading and writing neuroimaging volumes"
+
+[features]
+default = []
+# Zstandard (`.nii.zst`) reading and writing. The codec is C, compiled from bundled
+# sources; everything else in this crate is pure Rust.
+zstd = ["dep:zstd"]
+
+[dependencies]
+bzip2.workspace = true
+bytemuck.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+zstd = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
