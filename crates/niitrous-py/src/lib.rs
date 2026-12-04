@@ -9,6 +9,7 @@ mod dicom;
 mod errors;
 mod image;
 mod io;
+mod orient;
 mod settings;
 mod util;
 
@@ -48,5 +49,14 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<image::PyHeader>()?;
     m.add_class::<image::PyArrayProxy>()?;
     m.add_function(wrap_pyfunction!(image::load, m)?)?;
+    m.add_function(wrap_pyfunction!(orient::io_orientation, m)?)?;
+    m.add_function(wrap_pyfunction!(orient::ornt_transform, m)?)?;
+    m.add_function(wrap_pyfunction!(orient::ornt2axcodes, m)?)?;
+    m.add_function(wrap_pyfunction!(orient::axcodes2ornt, m)?)?;
+    m.add_function(wrap_pyfunction!(orient::inv_ornt_aff, m)?)?;
+    m.add_function(wrap_pyfunction!(orient::apply_orientation, m)?)?;
+    m.add_function(wrap_pyfunction!(orient::squeeze, m)?)?;
+    m.add_function(wrap_pyfunction!(orient::concat, m)?)?;
+    m.add_function(wrap_pyfunction!(orient::four_to_three, m)?)?;
     Ok(())
 }

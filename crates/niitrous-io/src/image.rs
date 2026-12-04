@@ -13,6 +13,7 @@ use crate::extension::Extension;
 use crate::header::analyze::Flavor;
 use crate::header::nifti::Version;
 use crate::header::{AnalyzeHeader, Endian, MghHeader, NiftiHeader, Value};
+use crate::orient::{self, Ornt};
 use crate::proxy::ArrayProxy;
 
 /// The header of an image, by format.
@@ -466,5 +467,48 @@ impl Image {
             self.data = Data::Loaded(proxy.read()?);
         }
         Ok(())
+    }
+
+    /// Letters for the directions the voxel axes point in, such as `RAS`
+    /// (`aff2axcodes`).
+    pub fn axcodes(&self) -> Result<String> {
+        orient::axcodes(&self.affine)
+    }
+
+    /// The image with its axes flipped and reordered (`as_reoriented`): the data is
+    /// read, moved, and given the affine that keeps every voxel where it was in the
+    /// world. The result is in memory.
+    pub fn reoriented(&self, ornt: &Ornt) -> Result<Self> {
+        let (data, shape) = orient::apply_orientation(&self.read()?, &self.shape, ornt)?;
+        let affine = orient::reoriented_affine(&self.affine, ornt, &self.shape);
+        let mut header = self.header.clone();
+        if *ornt != orient::CANONICAL {
+            // Voxel sizes move with their axes.
+            header.set_shape(&shape)?;
+            header.set_affine(&affine);
+        }
+        Self::from_parts(header, affine, data, &shape, self.extensions.clone())
+    }
+
+    /// The image with voxel axes pointing as `axcodes` says, for example `LPS`.
+    pub fn reorient(&self, axcodes: &str) -> Result<Self> {
+        let transform = orient::ornt_transform(
+            &orient::io_orientation(&self.affine)?,
+            &orient::axcodes_to_ornt(axcodes)?,
+        )?;
+        self.reoriented(&transform)
+    }
+
+    /// The image with voxel axes as close to RAS as flips and reordering get them
+    /// (`funcs.as_closest_canonical`). With `enforce_diag`, fails unless the result's
+    /// affine is then free of rotation.
+    pub fn as_closest_canonical(&self, enforce_diag: bool) -> Result<Self> {
+        let image = self.reoriented(&orient::io_orientation(&self.affine)?)?;
+        if enforce_diag && !orient::is_diagonal(&image.affine) {
+            return Err(Error::unsupported(
+                "the affine is not diagonal once the axes are in RAS order",
+            ));
+        }
+        Ok(image)
     }
 }

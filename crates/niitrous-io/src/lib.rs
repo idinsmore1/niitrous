@@ -13,6 +13,7 @@ pub mod extension;
 pub mod fileio;
 pub mod filename;
 pub mod formats;
+pub mod funcs;
 pub mod header;
 pub mod image;
 pub mod nifti;

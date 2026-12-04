@@ -19,9 +19,21 @@ Defaults come from ``~/.config/niitrous/settings.json`` (see :mod:`niitrous.conf
 any setting can also be passed to a call as a keyword argument.
 """
 
-from . import compat, config, exceptions, settings
+from . import compat, config, exceptions, orient, settings
 from ._api import convert, normalize_name, read, scan
-from ._core import HAS_CODECS, HAS_ZSTD, ArrayProxy, Header, Image, Settings, __version__, load
+from ._core import (
+    HAS_CODECS,
+    HAS_ZSTD,
+    ArrayProxy,
+    Header,
+    Image,
+    Settings,
+    __version__,
+    concat,
+    four_to_three,
+    load,
+    squeeze,
+)
 from ._image import save
 from ._types import Report, Series, SeriesResult, Volume
 from .exceptions import (
@@ -38,6 +50,10 @@ __all__ = [
     "load",
     "save",
     "Image",
+    "orient",
+    "squeeze",
+    "concat",
+    "four_to_three",
     "Header",
     "ArrayProxy",
     "scan",

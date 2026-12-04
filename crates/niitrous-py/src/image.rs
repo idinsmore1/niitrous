@@ -18,12 +18,12 @@ use crate::array::{array_to_voxels, dtype_of, numpy_dtype, voxels_to_array};
 use crate::errors::io_err;
 use crate::settings::PySettings;
 
-fn affine_to_py<'py>(py: Python<'py>, affine: &Affine) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn affine_to_py<'py>(py: Python<'py>, affine: &Affine) -> PyResult<Bound<'py, PyAny>> {
     let rows: Vec<Vec<f64>> = affine.iter().map(|row| row.to_vec()).collect();
     py.import("numpy")?.call_method1("array", (rows, "float64"))
 }
 
-fn affine_from_py(value: &Bound<'_, PyAny>) -> PyResult<Affine> {
+pub(crate) fn affine_from_py(value: &Bound<'_, PyAny>) -> PyResult<Affine> {
     let array = value
         .py()
         .import("numpy")?
@@ -603,7 +603,11 @@ pub(crate) struct PyImage {
 }
 
 impl PyImage {
-    fn from_image(py: Python<'_>, image: Image, path: Option<PathBuf>) -> PyResult<Self> {
+    pub(crate) fn from_image(
+        py: Python<'_>,
+        image: Image,
+        path: Option<PathBuf>,
+    ) -> PyResult<Self> {
         let voxels = match image.proxy() {
             Some(proxy) => Voxels::Lazy(proxy.clone()),
             None => {
@@ -627,7 +631,7 @@ impl PyImage {
     }
 
     /// The image as the Rust layer holds it. An array in memory is copied.
-    fn to_image(&self, py: Python<'_>) -> PyResult<Image> {
+    pub(crate) fn to_image(&self, py: Python<'_>) -> PyResult<Image> {
         let header = self.header.borrow(py).inner.clone();
         let affine = affine_from_py(self.affine.bind(py))?;
         match &self.voxels {
@@ -907,6 +911,44 @@ impl PyImage {
         py.detach(|| niitrous_io::formats::save_as(&image, &path, &write_options, dtype))
             .map_err(|e| io_err(py, e))?;
         Ok(path)
+    }
+
+    /// Letters for the directions the voxel axes point in: `('R', 'A', 'S')`.
+    #[getter]
+    fn axcodes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let affine = affine_from_py(self.affine.bind(py))?;
+        let codes = niitrous_io::orient::axcodes(&affine).map_err(|e| io_err(py, e))?;
+        PyTuple::new(py, codes.chars().map(String::from).collect::<Vec<_>>())
+    }
+
+    /// A copy with voxel axes pointing as `axcodes` says: `"RAS"`, `"LPS"`, any three
+    /// letters, or a sequence of them. Voxels keep their place in the world; the data
+    /// is read into memory.
+    #[pyo3(signature = (axcodes=None))]
+    fn reorient(&self, py: Python<'_>, axcodes: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let codes = match axcodes.filter(|a| !a.is_none()) {
+            None => "RAS".to_owned(),
+            Some(codes) => match codes.extract::<String>() {
+                Ok(codes) => codes,
+                Err(_) => codes.extract::<Vec<String>>()?.concat(),
+            },
+        };
+        let image = self.to_image(py)?;
+        let image = py
+            .detach(|| image.reorient(&codes))
+            .map_err(|e| io_err(py, e))?;
+        Self::from_image(py, image, None)
+    }
+
+    /// A copy with voxel axes as close to RAS as flips and reordering get them. With
+    /// `enforce_diag`, fails unless the affine is then free of rotation.
+    #[pyo3(signature = (enforce_diag=false))]
+    fn as_closest_canonical(&self, py: Python<'_>, enforce_diag: bool) -> PyResult<Self> {
+        let image = self.to_image(py)?;
+        let image = py
+            .detach(|| image.as_closest_canonical(enforce_diag))
+            .map_err(|e| io_err(py, e))?;
+        Self::from_image(py, image, None)
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {

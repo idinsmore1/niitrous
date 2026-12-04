@@ -4,12 +4,10 @@
 //! The original writes the file, reloads it and rewrites it; here the reorientation is
 //! applied in memory before the single write.
 
-use rayon::prelude::*;
-
 use crate::affine::Affine;
 use crate::dtype::VoxelData;
 use crate::error::{Error, Result};
-use crate::orient::Orientation;
+use crate::orient::{self, AxisOrnt, Orientation};
 
 /// The inverse of the upper-left 3x3 of an affine.
 fn invert_3x3(a: &Affine) -> Option<[[f64; 3]; 3]> {
@@ -97,46 +95,11 @@ fn plan(affine: &Affine, target: Orientation) -> Result<Plan> {
     })
 }
 
-fn permute<T: Copy + Send + Sync>(data: &[T], shape: [usize; 3], plan: Plan) -> Vec<T> {
-    let strides = [1, shape[0], shape[0] * shape[1]];
-    let new_shape = plan.source.map(|axis| shape[axis]);
-    let volume_len = shape[0] * shape[1] * shape[2];
-    let row_len = new_shape[0];
-    if volume_len == 0 {
-        return data.to_vec();
-    }
-    // Offset in the old volume of new index `i` along new axis `k`.
-    let offset = |k: usize, i: usize| {
-        let old_index = if plan.flip[k] {
-            new_shape[k] - 1 - i
-        } else {
-            i
-        };
-        old_index * strides[plan.source[k]]
-    };
-    let step = strides[plan.source[0]];
-    let mut out = data.to_vec();
-    out.par_chunks_mut(row_len)
-        .enumerate()
-        .for_each(|(row, chunk)| {
-            let time_point = row / (new_shape[1] * new_shape[2]);
-            let in_volume = row % (new_shape[1] * new_shape[2]);
-            let (i1, i2) = (in_volume % new_shape[1], in_volume / new_shape[1]);
-            let base = time_point * volume_len + offset(1, i1) + offset(2, i2);
-            let start = base + offset(0, 0);
-            for (i0, value) in chunk.iter_mut().enumerate() {
-                *value = if plan.flip[0] {
-                    data[start - i0 * step]
-                } else {
-                    data[start + i0 * step]
-                };
-            }
-        });
-    out
-}
-
 /// Reorders axes and flips them so the volume is stored in `target` orientation, and
 /// updates the affine to match. `Native` returns the input unchanged.
+///
+/// Which axis goes where is decided as dicom2nifti decides it; the data and affine are
+/// then moved by [`crate::orient`].
 pub fn reorient(
     data: VoxelData,
     shape: &[usize],
@@ -147,38 +110,18 @@ pub fn reorient(
         return Ok((data, shape.to_vec(), affine));
     }
     let plan = plan(&affine, target)?;
-    let spatial = [shape[0], shape[1], shape[2]];
-
-    let mut new_affine = [[0.0; 4]; 4];
-    new_affine[3][3] = 1.0;
-    // The voxel of the old volume that becomes the new origin.
-    let mut corner = [0.0; 3];
+    let mut ornt = orient::CANONICAL;
     for k in 0..3 {
-        let sign = if plan.flip[k] { -1.0 } else { 1.0 };
-        for row in 0..3 {
-            new_affine[row][k] = sign * affine[row][plan.source[k]];
-        }
-        if plan.flip[k] {
-            corner[plan.source[k]] = (spatial[plan.source[k]] - 1) as f64;
-        }
+        ornt[plan.source[k]] = AxisOrnt {
+            axis: k,
+            flip: plan.flip[k],
+        };
     }
-    for row in 0..3 {
-        new_affine[row][3] = affine[row][3]
-            + affine[row][0] * corner[0]
-            + affine[row][1] * corner[1]
-            + affine[row][2] * corner[2];
+    if ornt == orient::CANONICAL {
+        return Ok((data, shape.to_vec(), affine));
     }
-
-    let mut new_shape = shape.to_vec();
-    for k in 0..3 {
-        new_shape[k] = spatial[plan.source[k]];
-    }
-    let unchanged = plan.source == [0, 1, 2] && plan.flip == [false; 3];
-    let data = if unchanged {
-        data
-    } else {
-        crate::map_voxel_type!(&data, v => permute(v, spatial, plan))
-    };
+    let (data, new_shape) = orient::apply_orientation(&data, shape, &ornt)?;
+    let new_affine = orient::reoriented_affine(&affine, &ornt, shape);
     Ok((data, new_shape, new_affine))
 }
 
