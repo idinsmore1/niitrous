@@ -40,13 +40,15 @@ def write_series(
     uid: str = "1.2.826.0.1.3680043.8.498.1",
     skip_slice: int | None = None,
     rescale: tuple[float, float] | None = None,
+    tilt: float = 0.0,
 ):
     """Write an axial MR series with pydicom and return its pixels, shape
     ``(slices, rows, columns)``.
 
     Slice ``k`` sits at z = 30 + 2k mm; the top-left voxel is at x = 10, y = 20 (LPS);
     columns are 0.5 mm apart and rows 0.75 mm. ``skip_slice`` leaves one slice out, for
-    a gap. ``rescale`` is ``(slope, intercept)``.
+    a gap. ``rescale`` is ``(slope, intercept)``. ``tilt`` moves each slice that many
+    mm along y relative to the one below, as a tilted CT gantry does.
     """
     import numpy as np
     import pydicom
@@ -75,7 +77,7 @@ def write_series(
         ds.SeriesDescription = description
         ds.InstanceNumber = k + 1
         ds.ImageType = ["ORIGINAL", "PRIMARY"]
-        ds.ImagePositionPatient = [10.0, 20.0, 30.0 + 2.0 * k]
+        ds.ImagePositionPatient = [10.0, 20.0 + tilt * k, 30.0 + 2.0 * k]
         ds.ImageOrientationPatient = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
         ds.PixelSpacing = [0.75, 0.5]
         ds.SliceThickness = 2.0

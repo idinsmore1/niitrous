@@ -10,8 +10,8 @@
 //!
 //! Status: classic and enhanced series convert through the vendor-neutral path, which
 //! covers anatomical data from every vendor, and Siemens, GE and Philips 4D and
-//! diffusion series through their own. Resampling is not ported; asking for it on data
-//! that needs it is reported as [`Error::NotImplemented`].
+//! diffusion series through their own. With `resample` on, gantry-tilted volumes and
+//! series with uneven slice spacing are resampled onto an orthogonal grid.
 
 pub mod config;
 pub mod dicom;
@@ -141,9 +141,32 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
     };
     let (data, shape, affine) =
         nifti::reorient::reorient(converted.data, &converted.shape, converted.affine, target)?;
-    if settings.resample && !nifti::reorient::is_orthogonal(&affine) {
-        return Err(Error::NotImplemented("resampling of gantry-tilted volumes"));
-    }
+    // Gantry-tilted volumes are straightened after reorientation.
+    let (data, shape, affine) = if settings.resample && !nifti::reorient::is_orthogonal(&affine) {
+        let &[x, y, z] = shape.as_slice() else {
+            return Err(Error::Unsupported {
+                code: "UNSUPPORTED_DATA",
+                message: "only 3D volumes can be resampled; set `resample` to false to \
+                          convert this tilted 4D series as it is"
+                    .into(),
+            });
+        };
+        let image = resample::Image {
+            data: &data,
+            shape: [x, y, z],
+            affine: &affine,
+        };
+        let (data, shape, affine) = resample::resample(
+            &[image],
+            None,
+            settings.resample_padding,
+            settings.resample_spline_order,
+        )?;
+        // The new grid keeps x and y but may point z the other way.
+        nifti::reorient::reorient(data, &shape, affine, target)?
+    } else {
+        (data, shape, affine)
+    };
 
     let provenance = Provenance {
         version: VERSION.to_owned(),

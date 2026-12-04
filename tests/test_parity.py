@@ -6,10 +6,6 @@ Two references:
   current dicom2nifti code and no longer match it; those are listed in ``STALE``.
 - dicom2nifti itself, run on the same input, when it is installed
   (``uv sync --group bench``).
-
-Series kinds that are not ported yet are expected to raise ``NotImplementedError``;
-``xfail_strict`` turns an unexpected pass into a failure, so each kind must be taken out
-of ``NOT_PORTED`` as its code path lands.
 """
 
 from __future__ import annotations
@@ -21,9 +17,6 @@ import niitrous as nt
 from conftest import LEGACY_DATA, parity_cases
 
 nibabel = pytest.importorskip("nibabel")
-
-#: Still to port: resampling, which the one sliceincrement case with a ground truth needs.
-NOT_PORTED = ("failing/sliceincrement/002",)
 
 #: Stored ground truth that current dicom2nifti no longer reproduces.
 STALE = {
@@ -39,13 +32,7 @@ NOT_DIFFUSION = {"ge/fmri/001_implicit"}
 #: Inputs dicom2nifti's own tests convert with a validation switched off.
 OPTIONS = {
     "failing/slicecount/001": {"validate_slicecount": False},
-    "failing/sliceincrement/002": {
-        "validate_orthogonal": False,
-        "validate_slice_increment": False,
-        "resample": True,
-        "resample_padding": 0,
-        "resample_spline_order": 1,
-    },
+    "failing/sliceincrement/002": {"resample": True},
     "ge/anatomical/001_single_slice": {"validate_slicecount": False},
 }
 
@@ -53,10 +40,9 @@ OPTIONS = {
 def _params():
     for dicom_dir, truth in parity_cases():
         name = dicom_dir.relative_to(LEGACY_DATA).as_posix()
-        marks = []
-        if name.startswith(NOT_PORTED):
-            marks.append(pytest.mark.xfail(raises=NotImplementedError, reason="not ported yet"))
-        yield pytest.param(name, dicom_dir, truth, id=name, marks=marks)
+        if OPTIONS.get(name, {}).get("resample"):
+            continue  # compared in test_resampling, with its own rules
+        yield pytest.param(name, dicom_dir, truth, id=name)
 
 
 CASES = list(_params())
@@ -114,8 +100,6 @@ def test_live_dicom2nifti(name, dicom_dir, truth, reorient, tmp_path):
     volume = nt.read(
         dicom_dir, orientation="LAS" if reorient else "native", **OPTIONS.get(name, {})
     )
-    if OPTIONS.get(name, {}).get("resample"):
-        pytest.skip("dicom2nifti's own test of this case is disabled as unreliable")
     try:
         if "validate_slicecount" in OPTIONS.get(name, {}):
             legacy_settings.disable_validate_slicecount()
@@ -191,3 +175,81 @@ def test_series_without_diffusion_write_no_bval(tmp_path):
     [result] = nt.convert(LEGACY_DATA / "siemens/fmri/001", tmp_path / "out")
     assert result.ok and result.bval_path is None and result.bvec_path is None
     assert sorted(p.suffix for p in (tmp_path / "out").iterdir()) == [".gz", ".json"]
+
+
+#: Inputs that need resampling, with the checks to switch off to get there.
+RESAMPLED = {
+    "failing/gantrytilting/001": ["validate_orthogonal"],
+    "failing/sliceincrement/002": ["validate_orthogonal", "validate_slice_increment"],
+}
+
+
+def _assert_resampled_like(volume: nt.Volume, image, padding: float, atol: float = 1e-6) -> None:
+    """Same grid and same values as the reference, except on the outer faces of the
+    input: there dicom2nifti fills voxels with padding or not by rounding error, and
+    niitrous always keeps them."""
+    expected = np.asanyarray(image.dataobj)
+    assert volume.data.shape == expected.shape
+    if atol < 1:
+        assert volume.data.dtype == expected.dtype
+    assert np.allclose(volume.affine, image.affine, atol=1e-4)
+    differs = ~np.isclose(volume.data, expected, rtol=1e-9, atol=atol)
+    assert np.all(expected[differs] == padding)
+    assert not np.any(volume.data[differs] == padding)
+    # At most the two faces of the slice stack.
+    assert differs.sum() <= 2 * volume.shape[0] * volume.shape[1]
+
+
+@pytest.mark.parametrize("order", [0, 1, 3])
+@pytest.mark.parametrize("padding", [0, -1000])
+@pytest.mark.parametrize("name", RESAMPLED)
+def test_resampling_like_dicom2nifti(name, padding, order, tmp_path):
+    dicom2nifti = pytest.importorskip("dicom2nifti")
+    import dicom2nifti.settings as legacy_settings
+
+    off = RESAMPLED[name]
+    volume = nt.read(
+        LEGACY_DATA / name,
+        resample=True,
+        resample_spline_order=order,
+        resample_padding=padding,
+        **dict.fromkeys(off, False),
+    )
+    try:
+        for check in off:
+            getattr(legacy_settings, f"disable_{check}")()
+        legacy_settings.enable_resampling()
+        legacy_settings.set_resample_spline_interpolation_order(order)
+        legacy_settings.set_resample_padding(padding)
+        output = tmp_path / "legacy.nii.gz"
+        dicom2nifti.dicom_series_to_nifti(str(LEGACY_DATA / name), str(output))
+    finally:
+        legacy_settings.disable_resampling()
+        legacy_settings.set_resample_spline_interpolation_order(0)
+        legacy_settings.set_resample_padding(0)
+        for check in off:
+            getattr(legacy_settings, f"enable_{check}")()
+    _assert_resampled_like(volume, nibabel.load(output), padding)
+
+
+def test_resampling_ground_truth():
+    """The stored result of dicom2nifti's own (disabled) resampling test."""
+    name = "failing/sliceincrement/002"
+    volume = nt.read(
+        LEGACY_DATA / name,
+        resample=True,
+        resample_spline_order=1,
+        resample_padding=0,
+        **dict.fromkeys(RESAMPLED[name], False),
+    )
+    truth = nibabel.load(LEGACY_DATA / f"{name}_ground_truth.nii.gz")
+    # The stored file holds the interpolated values as int16; dicom2nifti now keeps
+    # them as float64, as niitrous does.
+    _assert_resampled_like(volume, truth, 0, atol=1)
+
+
+def test_resampling_needs_the_checks_off():
+    # With the checks on, the tilt is reported, not silently resampled away.
+    with pytest.raises(nt.ValidationError) as raised:
+        nt.read(LEGACY_DATA / "failing/gantrytilting/001", resample=True)
+    assert raised.value.code == "NON_CUBICAL_IMAGE/GANTRY_TILT"

@@ -3,11 +3,11 @@
 Fast DICOM to NIfTI conversion: a Rust rewrite of
 [dicom2nifti](https://github.com/icometrix/dicom2nifti) with a Python API.
 
-> **Status: every dicom2nifti conversion path is ported except resampling.** Anatomical,
+> **Status: every dicom2nifti conversion path is ported.** Anatomical,
 > fMRI and DTI series from Siemens, GE, Philips and Hitachi, classic and enhanced
 > (multiframe), compressed and colour, match dicom2nifti voxel for voxel on its test
-> data, with `.bval` / `.bvec` for diffusion. Resampling (`resample=true`) raises
-> `NotImplementedError` on data that needs it. See
+> data, with `.bval` / `.bvec` for diffusion. Gantry-tilted and unevenly spaced
+> series can be resampled to a regular grid (`resample=true`). See
 > [Porting checklist](#porting-checklist).
 
 ## Python API
@@ -62,7 +62,7 @@ then the file, then `settings.override(...)`, then arguments to the call.
 | `validate_multiframe_implicit` | `true` | reject implicit-VR enhanced DICOM |
 | `read_force` | `false` | read files that lack a DICOM preamble |
 | `orientation` | `"LAS"` | `"LAS"`, `"RAS"` or `"native"` (as acquired) |
-| `resample` | `false` | resample gantry-tilted volumes to an orthogonal grid |
+| `resample` | `false` | resample gantry-tilted or unevenly spaced 3D volumes to a regular grid (needs `validate_orthogonal` / `validate_slice_increment` off) |
 | `resample_padding` | `0` | fill value for resampled voxels outside the volume |
 | `resample_spline_order` | `0` | 0 nearest, 1 linear, 3 cubic |
 | `compression` | `"gzip"` | `"gzip"` (`.nii.gz`) or `"none"` (`.nii`) |
@@ -193,14 +193,14 @@ Each Rust module's doc comment lists the dicom2nifti functions it replaces.
 | `common.py` pixel decoding and rescaling | `dicom/pixels.rs` | done |
 | `common.py` sorting, affine | `dicom/sort.rs` | done |
 | `common.py` validation | `dicom/validate.rs` | done |
-| `convert_generic.py` | `vendor/generic.rs` | done, except resampling of inconsistent slice spacing |
+| `convert_generic.py` | `vendor/generic.rs` | done |
 | `image_reorientation.py`, `image_volume.py` | `nifti/reorient.rs` | done |
 | nibabel writing, bval/bvec | `nifti/write.rs`, `nifti/gzip.rs` | done |
 | `convert_siemens.py` | `vendor/siemens.rs` | done |
 | `convert_ge.py` | `vendor/ge.rs` | done |
 | `convert_philips.py` | `vendor/philips.rs` | done |
 | `convert_hitachi.py` | `vendor/hitachi.rs` | done (anatomical only, as in dicom2nifti) |
-| `resample.py` | `resample.rs` | to do |
+| `resample.py` | `resample.rs` | done (3D only; no scipy needed) |
 
 Each entry in `NOT_PORTED` in `tests/test_parity.py` is an expected failure; taking one
 out is the acceptance test for porting that kind of series.
@@ -212,6 +212,10 @@ Known differences from dicom2nifti:
 - GE 4D series in implicit VR get `.bval` / `.bvec` files only when a b-value is
   non-zero. dicom2nifti misreads the b-value there and writes them for every such
   series, fMRI included.
+- Resampled volumes keep the voxels that lie exactly on the outer faces of the input.
+  dicom2nifti fills some of them with padding, depending on floating-point rounding.
+- Resampling a 4D series, or an enhanced (multiframe) file with uneven slice spacing,
+  is an error, not a silently unresampled result.
 
 Kept the same as dicom2nifti, and worth knowing:
 

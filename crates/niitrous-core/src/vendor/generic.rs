@@ -1,8 +1,7 @@
 //! Vendor-neutral conversion. Ports `convert_generic.py`: classic single-frame series
 //! (3D and multi-stack 4D), enhanced multiframe objects and colour images.
-//!
-//! Not ported: `_convert_slice_incement_inconsistencies`, which resamples series with
-//! uneven slice spacing and depends on `resample.py`.
+//! With `resample` on and the spacing check off, series with uneven slice spacing are
+//! resampled onto an even grid (`_convert_slice_incement_inconsistencies`).
 
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
@@ -13,6 +12,7 @@ use crate::dicom::read::{Instance, first_item, float, int, items, text};
 use crate::dicom::sort::{self, Affine, allclose, frames};
 use crate::dicom::validate;
 use crate::error::{Error, Result, ValidationCode, ValidationError};
+use crate::resample;
 use crate::result::{DType, Diffusion, VoxelData};
 
 /// A series turned into a voxel block, in acquisition orientation.
@@ -170,19 +170,22 @@ pub fn convert(instances: Vec<Instance>, settings: &Settings) -> Result<Converte
     }
     let instances = sort::sort_by_position(stacks.into_iter().flatten().collect())?;
 
-    if checks.slice_increment {
+    let uneven = if checks.slice_increment {
         validate::slice_increment(&instances)?;
-    } else if settings.resample && validate::is_slice_increment_inconsistent(&instances)? {
-        return Err(Error::NotImplemented(
-            "resampling of series with uneven slice spacing",
-        ));
-    }
+        false
+    } else {
+        validate::is_slice_increment_inconsistent(&instances)?
+    };
     if checks.instance_number {
         validate::instance_number(&instances)?;
     }
 
-    let (data, shape) = pixels::volume_pixels(&instances)?;
-    let (affine, _) = sort::create_affine(&instances)?;
+    let (data, shape, affine) = if uneven && settings.resample {
+        resample_uneven_spacing(&instances, settings)?
+    } else {
+        let (data, shape) = pixels::volume_pixels(&instances)?;
+        (data, shape, sort::create_affine(&instances)?.0)
+    };
     Ok(Converted {
         data,
         shape: shape.to_vec(),
@@ -191,6 +194,106 @@ pub fn convert(instances: Vec<Instance>, settings: &Settings) -> Result<Converte
         diffusion: None,
         instances,
     })
+}
+
+/// `_convert_slice_incement_inconsistencies`: cuts position-sorted slices into runs of
+/// even spacing, each sharing its first slice with the run before, and resamples the
+/// runs into one volume. The slice spacing of the result is the commonest fine spacing
+/// among the runs (the one nearest the 15th percentile, counted per slice gap).
+fn resample_uneven_spacing(
+    sorted: &[Instance],
+    settings: &Settings,
+) -> Result<(VoxelData, [usize; 3], Affine)> {
+    let positions = sorted
+        .iter()
+        .map(|i| sort::position(&i.header))
+        .collect::<Result<Vec<_>>>()?;
+    if positions.len() < 2 {
+        return Err(unsupported("cannot resample a single slice".into()));
+    }
+    // Each run as the indices of its first and last slice.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut increment = sort::sub(positions[0], positions[1]);
+    let mut start = 0;
+    for index in 2..positions.len() {
+        let current = sort::sub(positions[index - 1], positions[index]);
+        if !allclose(&increment, &current, 0.05, 0.1) {
+            runs.push((start, index - 1));
+            start = index - 1;
+            increment = current;
+        }
+    }
+    runs.push((start, positions.len() - 1));
+
+    struct Run {
+        data: VoxelData,
+        shape: [usize; 3],
+        affine: Affine,
+    }
+    let mut volumes = Vec::with_capacity(runs.len());
+    // (spacing measure, number of gaps, voxel size), one per run. The measure is the
+    // length of the whole voxel-size vector, as in the original.
+    let mut spacings: Vec<(f32, usize, [f64; 3])> = Vec::new();
+    for &(first, last) in &runs {
+        let slices = &sorted[first..=last];
+        let (data, shape) = pixels::volume_pixels(slices)?;
+        let (affine, _) = sort::create_affine(slices)?;
+        let voxel_size = resample::zooms(&affine);
+        let measure = voxel_size
+            .iter()
+            .map(|&v| (v as f32) * (v as f32))
+            .sum::<f32>()
+            .sqrt();
+        spacings.push((measure, last - first, voxel_size));
+        volumes.push(Run {
+            data,
+            shape,
+            affine,
+        });
+    }
+
+    // numpy.percentile(..., 15) with linear interpolation, over one entry per gap.
+    let mut measures: Vec<f64> = spacings
+        .iter()
+        .flat_map(|&(measure, gaps, _)| std::iter::repeat_n(f64::from(measure), gaps))
+        .collect();
+    measures.sort_by(f64::total_cmp);
+    let rank = 0.15 * (measures.len() - 1) as f64;
+    let below = measures[rank.floor() as usize];
+    let above = measures[(rank.floor() as usize + 1).min(measures.len() - 1)];
+    let percentile = below + (above - below) * rank.fract();
+    // The first run whose measure is nearest wins; runs with the same measure (to five
+    // decimals) share the voxel size of the last of them.
+    let nearest = spacings
+        .iter()
+        .map(|&(measure, _, _)| measure)
+        .min_by(|a, b| {
+            let distance = |m: &f32| (f64::from(*m) - percentile).abs();
+            distance(a).total_cmp(&distance(b))
+        })
+        .expect("there is at least one run");
+    let key = |measure: f32| format!("{measure:.5}");
+    let voxel_size = spacings
+        .iter()
+        .rev()
+        .find(|&&(measure, _, _)| key(measure) == key(nearest))
+        .map(|&(_, _, voxel_size)| voxel_size)
+        .expect("the nearest measure comes from this list");
+
+    let images: Vec<resample::Image<'_>> = volumes
+        .iter()
+        .map(|run| resample::Image {
+            data: &run.data,
+            shape: run.shape,
+            affine: &run.affine,
+        })
+        .collect();
+    resample::resample(
+        &images,
+        Some(voxel_size),
+        settings.resample_padding,
+        settings.resample_spline_order,
+    )
 }
 
 fn no_files() -> Error {
@@ -385,8 +488,11 @@ pub fn convert_multiframe(instances: Vec<Instance>, settings: &Settings) -> Resu
     if checks.slice_increment {
         validate::multiframe_slice_increment(obj)?;
     } else if settings.resample && validate::multiframe_is_slice_increment_inconsistent(obj)? {
-        return Err(Error::NotImplemented(
-            "resampling of multiframe series with uneven spacing",
+        // Not supported by dicom2nifti either.
+        return Err(unsupported(
+            "resampling an enhanced (multiframe) series with uneven slice spacing is not \
+             supported; set `resample` to false to convert it as it is"
+                .into(),
         ));
     }
 

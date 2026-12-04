@@ -189,8 +189,7 @@ class SeriesResult:
     sidecar_path: Path | None = None
     bval_path: Path | None = None
     bvec_path: Path | None = None
-    #: Why the series failed. A :class:`NiitrousError`, or ``NotImplementedError`` for
-    #: the kinds of series that are not ported yet.
+    #: Why the series failed: a :class:`NiitrousError`.
     error: Exception | None = None
 
     @property

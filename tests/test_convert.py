@@ -217,3 +217,47 @@ def test_compat(series_dir, tmp_path):
     assert compat.convert_directory(series_dir, tmp_path / "out") is None
     # dicom2nifti's file names: periods dropped.
     assert [p.name for p in (tmp_path / "out").iterdir()] == ["7_body_ax_10.nii.gz"]
+
+
+def test_resampling_a_tilted_series(tmp_path):
+    pixels = write_series(tmp_path / "d", tilt=0.75)  # one row per slice
+    with pytest.raises(nt.ValidationError) as raised:
+        nt.read(tmp_path / "d")
+    assert raised.value.code == "NON_CUBICAL_IMAGE/GANTRY_TILT"
+
+    tilted = nt.read(tmp_path / "d", validate_orthogonal=False)
+    assert tilted.shape == (COLUMNS, ROWS, SLICES)
+    assert tilted.affine[1, 2] != 0  # sheared: z steps also move along y
+
+    volume = nt.read(tmp_path / "d", validate_orthogonal=False, resample=True, resample_padding=9999)
+    assert volume.data.dtype == np.uint16
+    # The grid is orthogonal again and still LAS.
+    off_diagonal = volume.affine[:3, :3] - np.diag(np.diag(volume.affine[:3, :3]))
+    assert np.allclose(off_diagonal, 0)
+    assert volume.affine[0, 0] < 0 and volume.affine[1, 1] > 0 and volume.affine[2, 2] > 0
+    # It is longer along y, to hold the slanted stack, with padding in the corners.
+    assert volume.shape[0] == COLUMNS and volume.shape[1] > ROWS
+    assert (volume.data == 9999).any()
+    # Nearest-neighbour resampling invents no values.
+    assert set(np.unique(volume.data)) <= set(pixels.ravel()) | {9999}
+    assert volume.meta["niitrous"]["shape"] == list(volume.shape)
+
+
+def test_resampling_fills_a_missing_slice(tmp_path):
+    pixels = write_series(tmp_path / "d", slices=6, skip_slice=3)
+    options = {"validate_slice_increment": False, "resample": True}
+
+    # Without resampling the gap is ignored: five slices, as if evenly spaced.
+    assert nt.read(tmp_path / "d", validate_slice_increment=False).shape == (COLUMNS, ROWS, 5)
+
+    # With it, the grid is even again. Linear interpolation puts the mean of its two
+    # neighbours where the slice is missing, which for these pixels is the slice itself.
+    volume = nt.read(tmp_path / "d", resample_spline_order=1, **options)
+    assert volume.shape == (COLUMNS, ROWS, 6)
+    assert np.allclose(np.diag(volume.affine), [-0.5, 0.75, 2, 1])
+    assert np.array_equal(volume.data, pixels.transpose(2, 1, 0)[:, ::-1, :])
+
+    # Nearest neighbour repeats a neighbouring slice there instead.
+    nearest = nt.read(tmp_path / "d", **options)
+    assert np.array_equal(nearest.data[:, :, [0, 1, 2, 4, 5]], volume.data[:, :, [0, 1, 2, 4, 5]])
+    assert not np.array_equal(nearest.data[:, :, 3], volume.data[:, :, 3])
