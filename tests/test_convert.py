@@ -111,6 +111,12 @@ def test_whole_number_rescale_is_stored_as_integers(tmp_path):
     legacy = nt.read(tmp_path / "d", orientation="native", narrow_dtype=False)
     assert legacy.data.dtype == np.float64
     assert np.array_equal(legacy.data, expected)
+    # Whole-number rescaling is never written as integers with a slope: with
+    # narrowing off, the file keeps dicom2nifti's float64.
+    [kept] = nt.convert(tmp_path / "d", tmp_path / "kept", narrow_dtype=False)
+    image = nt.load(kept.path)
+    assert image.dtype == np.float64
+    assert (image.header["scl_slope"], image.header["scl_inter"]) == (1.0, 0.0)
 
 
 def test_too_few_slices(tmp_path):

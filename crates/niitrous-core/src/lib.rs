@@ -254,13 +254,9 @@ pub fn write_volume(
     settings: &Settings,
 ) -> Result<Outputs> {
     let nifti = out_dir.join(format!("{stem}{}", settings.compression.extension()));
-    let packed = volume
-        .rescale
-        .filter(|_| settings.integer_scaling)
-        .and_then(|(slope, intercept)| {
-            dicom::pixels::pack(&volume.data, slope, intercept)
-                .map(|data| (data, (slope, intercept)))
-        });
+    let packed = dicom::pixels::Floats::of(&volume.data).and_then(|floats| {
+        dicom::pixels::pack_for_write(floats, volume.rescale, settings.integer_scaling)
+    });
     let (data, scaling) = match &packed {
         Some((data, scaling)) => (data, Some(*scaling)),
         None => (&volume.data, None),

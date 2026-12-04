@@ -355,11 +355,65 @@ pub fn uniform_rescale(instances: &[Instance]) -> Option<(f64, f64)> {
     found
 }
 
+/// Float voxels, borrowed.
+#[derive(Debug, Clone, Copy)]
+pub enum Floats<'a> {
+    F32(&'a [f32]),
+    F64(&'a [f64]),
+}
+
+impl<'a> Floats<'a> {
+    /// `data` when it holds floats.
+    pub fn of(data: &'a VoxelData) -> Option<Self> {
+        match data {
+            VoxelData::F32(v) => Some(Self::F32(v)),
+            VoxelData::F64(v) => Some(Self::F64(v)),
+            _ => None,
+        }
+    }
+}
+
+/// Calls `f` with native-order `bytes` seen as floats of `dtype`; copies them only when
+/// they are not aligned for it. `None` when `dtype` is not a float type.
+pub fn with_float_bytes<R>(
+    dtype: DType,
+    bytes: &[u8],
+    f: impl FnOnce(Floats<'_>) -> R,
+) -> Option<R> {
+    match dtype {
+        DType::F32 => Some(match bytemuck::try_cast_slice(bytes) {
+            Ok(v) => f(Floats::F32(v)),
+            Err(_) => f(Floats::F32(&bytemuck::pod_collect_to_vec(bytes))),
+        }),
+        DType::F64 => Some(match bytemuck::try_cast_slice(bytes) {
+            Ok(v) => f(Floats::F64(v)),
+            Err(_) => f(Floats::F64(&bytemuck::pod_collect_to_vec(bytes))),
+        }),
+        _ => None,
+    }
+}
+
+/// What to write for `data` under the `integer_scaling` setting (`enabled`): the stored
+/// integers and the `(slope, intercept)` that gives `data` back (see [`pack`]), or
+/// `None` to write `data` as it is. Only a slope or intercept with a fraction is used;
+/// whole-number rescaling is [`narrow`]'s to handle.
+pub fn pack_for_write(
+    data: Floats<'_>,
+    rescale: Option<(f64, f64)>,
+    enabled: bool,
+) -> Option<(VoxelData, (f64, f64))> {
+    let (slope, intercept) = rescale.filter(|_| enabled)?;
+    if slope.fract() == 0.0 && intercept.fract() == 0.0 {
+        return None;
+    }
+    pack(data, slope, intercept).map(|stored| (stored, (slope, intercept)))
+}
+
 /// The integers that `stored × slope + intercept` turns into `data`, in the smallest
 /// integer type that holds them, when there are such integers for every voxel and that
 /// type is smaller than `data`'s. Each value is checked to come back exactly, computed
 /// as the rescaling computed it (float64, or float32 for float32 data).
-pub fn pack(data: &VoxelData, slope: f64, intercept: f64) -> Option<VoxelData> {
+pub fn pack(data: Floats<'_>, slope: f64, intercept: f64) -> Option<VoxelData> {
     if slope == 0.0 || !slope.is_finite() || !intercept.is_finite() {
         return None;
     }
@@ -381,22 +435,39 @@ pub fn pack(data: &VoxelData, slope: f64, intercept: f64) -> Option<VoxelData> {
             )
             .filter(|(low, high)| low <= high)
     }
-    let (low, high) = match data {
-        VoxelData::F64(v) => range(v.par_iter().map(|&x| stored64(x)))?,
-        VoxelData::F32(v) => range(v.par_iter().map(|&x| stored32(x)))?,
-        _ => return None,
+    let ((low, high), size) = match data {
+        Floats::F64(v) => (range(v.par_iter().map(|&x| stored64(x)))?, 8),
+        Floats::F32(v) => (range(v.par_iter().map(|&x| stored32(x)))?, 4),
     };
     let dtype = smallest_integer(low as i64, high as i64)?;
-    if dtype.size() >= data.dtype().size() {
+    if dtype.size() >= size {
         return None;
     }
-    // Every value passed above, so `unwrap_or` never applies.
-    let values: Vec<f64> = match data {
-        VoxelData::F64(v) => v.par_iter().map(|&x| stored64(x).unwrap_or(0.0)).collect(),
-        VoxelData::F32(v) => v.par_iter().map(|&x| stored32(x).unwrap_or(0.0)).collect(),
+    // Straight into the integer type. Every value passed above, so `unwrap_or` never
+    // applies.
+    macro_rules! stored {
+        ($variant:ident, $t:ty) => {
+            VoxelData::$variant(match data {
+                Floats::F64(v) => v
+                    .par_iter()
+                    .map(|&x| stored64(x).unwrap_or(0.0) as $t)
+                    .collect(),
+                Floats::F32(v) => v
+                    .par_iter()
+                    .map(|&x| stored32(x).unwrap_or(0.0) as $t)
+                    .collect(),
+            })
+        };
+    }
+    Some(match dtype {
+        DType::I8 => stored!(I8, i8),
+        DType::U8 => stored!(U8, u8),
+        DType::I16 => stored!(I16, i16),
+        DType::U16 => stored!(U16, u16),
+        DType::I32 => stored!(I32, i32),
+        DType::U32 => stored!(U32, u32),
         _ => return None,
-    };
-    Some(VoxelData::F64(values).cast(dtype))
+    })
 }
 
 #[cfg(test)]
@@ -462,6 +533,7 @@ mod tests {
 
     #[test]
     fn packing_recovers_the_stored_integers() {
+        let pack = |data: &VoxelData, slope, intercept| pack(Floats::of(data)?, slope, intercept);
         let (slope, intercept) = (1.2234432234432, -3.5);
         let stored: Vec<u16> = vec![0, 7, 300, 4095];
         let scaled = VoxelData::F64(
@@ -478,7 +550,7 @@ mod tests {
         let scaled32 = do_scaling(VoxelData::U16(stored.clone()), slope, intercept);
         assert_eq!(
             pack(&scaled32, slope, intercept),
-            Some(VoxelData::U16(stored))
+            Some(VoxelData::U16(stored.clone()))
         );
         let negative = VoxelData::F64(vec![-2.0 * 0.5, 3.0 * 0.5]);
         assert_eq!(pack(&negative, 0.5, 0.0), Some(VoxelData::I8(vec![-2, 3])));
@@ -488,6 +560,32 @@ mod tests {
         assert_eq!(pack(&VoxelData::U16(vec![1, 2]), 0.5, 0.0), None);
         assert_eq!(pack(&scaled, 0.0, intercept), None);
         assert_eq!(pack(&VoxelData::F64(vec![]), 0.5, 0.0), None);
+
+        // Only fractional rescaling is packed for writing, and only when enabled.
+        let floats = Floats::of(&scaled).unwrap();
+        let rescale = Some((slope, intercept));
+        assert_eq!(
+            pack_for_write(floats, rescale, true),
+            Some((VoxelData::U16(stored), (slope, intercept)))
+        );
+        assert_eq!(pack_for_write(floats, rescale, false), None);
+        assert_eq!(pack_for_write(floats, None, true), None);
+        let ct = VoxelData::F64(vec![-1024.0, 3071.0]);
+        assert_eq!(
+            pack_for_write(Floats::of(&ct).unwrap(), Some((1.0, -1024.0)), true),
+            None
+        );
+        // Bytes, aligned or not.
+        let bytes: Vec<u8> = scaled.as_bytes().to_vec();
+        let mut shifted = vec![0u8; bytes.len() + 1];
+        shifted[1..].copy_from_slice(&bytes);
+        for view in [&bytes[..], &shifted[1..]] {
+            assert_eq!(
+                with_float_bytes(DType::F64, view, |f| pack_for_write(f, rescale, true)),
+                Some(pack_for_write(floats, rescale, true))
+            );
+        }
+        assert_eq!(with_float_bytes(DType::U16, &bytes, |_| ()), None);
     }
 
     #[test]

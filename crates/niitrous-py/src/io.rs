@@ -2,8 +2,9 @@
 
 use std::path::PathBuf;
 
+use niitrous_core::dicom::pixels;
 use niitrous_io::nifti::write::{self, Image};
-use niitrous_io::{Compression, DType, VoxelData, WriteOptions};
+use niitrous_io::{Compression, DType, WriteOptions};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
@@ -39,30 +40,24 @@ pub(crate) fn write_nifti(
             data.len()
         )));
     }
-    let packed = rescale
-        .filter(|_| settings.inner.integer_scaling && matches!(dtype, DType::F32 | DType::F64))
-        .and_then(|(slope, intercept)| {
-            let voxels = VoxelData::from_bytes(dtype, data)?;
-            niitrous_core::dicom::pixels::pack(&voxels, slope, intercept)
-                .map(|stored| (stored, (slope, intercept)))
-        });
-    let image = match &packed {
-        Some((stored, scaling)) => Image {
-            dtype: stored.dtype(),
-            bytes: stored.as_bytes(),
-            shape: &shape,
-            affine: &affine,
-            tr_te,
-            scaling: Some(*scaling),
-        },
-        None => Image {
-            dtype,
-            bytes: data,
-            shape: &shape,
-            affine: &affine,
-            tr_te,
-            scaling: None,
-        },
+    let enabled = settings.inner.integer_scaling;
+    let packed = rescale.filter(|_| enabled).and_then(|_| {
+        pixels::with_float_bytes(dtype, data, |floats| {
+            pixels::pack_for_write(floats, rescale, enabled)
+        })
+        .flatten()
+    });
+    let (dtype, bytes, scaling) = match &packed {
+        Some((stored, scaling)) => (stored.dtype(), stored.as_bytes(), Some(*scaling)),
+        None => (dtype, data, None),
+    };
+    let image = Image {
+        dtype,
+        bytes,
+        shape: &shape,
+        affine: &affine,
+        tr_te,
+        scaling,
     };
     let compression = match compression {
         "gzip" => Compression::Gzip,
