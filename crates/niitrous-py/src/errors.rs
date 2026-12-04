@@ -35,3 +35,28 @@ pub(crate) fn to_pyerr(py: Python<'_>, error: Error) -> PyErr {
     };
     build().unwrap_or_else(|e| e)
 }
+
+/// Raises the matching class for an error from the image layer.
+pub(crate) fn io_err(py: Python<'_>, error: niitrous_io::Error) -> PyErr {
+    let class = match &error {
+        niitrous_io::Error::Header(_) => "HeaderError",
+        niitrous_io::Error::Format(_) => "ImageFileError",
+        niitrous_io::Error::Unsupported { .. } => "UnsupportedError",
+        // The builtin for the kind of failure: FileNotFoundError, PermissionError, ...
+        niitrous_io::Error::Io(_) => {
+            let niitrous_io::Error::Io(e) = error else {
+                unreachable!()
+            };
+            return PyErr::from(e);
+        }
+    };
+    let message = error.to_string();
+    let build = || -> PyResult<PyErr> {
+        let instance = py
+            .import("niitrous.exceptions")?
+            .getattr(class)?
+            .call1((message.as_str(),))?;
+        Ok(PyErr::from_value(instance))
+    };
+    build().unwrap_or_else(|e| e)
+}

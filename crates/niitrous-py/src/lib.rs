@@ -4,8 +4,10 @@
 //! its result classes and the exception classes, and this module moves data across the
 //! boundary and releases the GIL around the Rust work.
 
+mod array;
 mod dicom;
 mod errors;
+mod image;
 mod io;
 mod settings;
 mod util;
@@ -42,5 +44,9 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(io::write_nifti, m)?)?;
     m.add_function(wrap_pyfunction!(io::write_diffusion, m)?)?;
     m.add_function(wrap_pyfunction!(cli_main, m)?)?;
+    m.add_class::<image::PyImage>()?;
+    m.add_class::<image::PyHeader>()?;
+    m.add_class::<image::PyArrayProxy>()?;
+    m.add_function(wrap_pyfunction!(image::load, m)?)?;
     Ok(())
 }

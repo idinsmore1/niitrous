@@ -1,0 +1,817 @@
+//! `Image`, `Header` and `ArrayProxy`: images as Python sees them.
+//!
+//! Unlike the DICOM side, these classes are defined here rather than in the Python
+//! package, so the same types serve Rust and Python.
+
+use std::path::PathBuf;
+
+use niitrous_io::affine::Affine;
+use niitrous_io::header::nifti::{Version, XFORM_CODES, xform_code};
+use niitrous_io::header::{NiftiHeader, Value};
+use niitrous_io::{ArrayProxy, DType, Extension, Header, Image, VoxelData};
+use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
+
+use crate::array::{array_to_voxels, dtype_of, numpy_dtype, voxels_to_array};
+use crate::errors::io_err;
+use crate::settings::PySettings;
+
+fn affine_to_py<'py>(py: Python<'py>, affine: &Affine) -> PyResult<Bound<'py, PyAny>> {
+    let rows: Vec<Vec<f64>> = affine.iter().map(|row| row.to_vec()).collect();
+    py.import("numpy")?.call_method1("array", (rows, "float64"))
+}
+
+fn affine_from_py(value: &Bound<'_, PyAny>) -> PyResult<Affine> {
+    let array = value
+        .py()
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?;
+    let shape: Vec<usize> = array.getattr("shape")?.extract()?;
+    if shape != [4, 4] {
+        return Err(PyValueError::new_err(format!(
+            "an affine is a 4x4 matrix, not {shape:?}"
+        )));
+    }
+    array.call_method0("tolist")?.extract()
+}
+
+fn value_to_py<'py>(py: Python<'py>, value: Value) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match value {
+        Value::Int(x) => x.into_pyobject(py)?.into_any(),
+        Value::Float(x) => x.into_pyobject(py)?.into_any(),
+        Value::Text(x) => x.into_pyobject(py)?.into_any(),
+        Value::Ints(x) => x.into_pyobject(py)?.into_any(),
+        Value::Floats(x) => x.into_pyobject(py)?.into_any(),
+    })
+}
+
+fn value_from_py(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if let Ok(text) = value.extract::<String>() {
+        return Ok(Value::Text(text));
+    }
+    if let Ok(bytes) = value.cast::<PyBytes>() {
+        return Ok(Value::Text(
+            bytes.as_bytes().iter().map(|&b| b as char).collect(),
+        ));
+    }
+    if let Ok(x) = value.extract::<i64>() {
+        return Ok(Value::Int(x));
+    }
+    if let Ok(x) = value.extract::<f64>() {
+        return Ok(Value::Float(x));
+    }
+    if let Ok(x) = value.extract::<Vec<i64>>() {
+        return Ok(Value::Ints(x));
+    }
+    if let Ok(x) = value.extract::<Vec<f64>>() {
+        return Ok(Value::Floats(x));
+    }
+    Err(PyTypeError::new_err(
+        "a header field takes text, a number, or a sequence of numbers",
+    ))
+}
+
+/// An xform code from its number or its name.
+fn code_from_py(py: Python<'_>, code: Option<&Bound<'_, PyAny>>, current: i32) -> PyResult<i32> {
+    let Some(code) = code.filter(|c| !c.is_none()) else {
+        // As nibabel: keep a code that is set, otherwise `aligned`.
+        return Ok(if current != 0 { current } else { 2 });
+    };
+    let found = match code.extract::<String>() {
+        Ok(name) => xform_code(&name),
+        Err(_) => {
+            let number: i32 = code.extract()?;
+            XFORM_CODES
+                .iter()
+                .any(|(c, _)| *c == number)
+                .then_some(number)
+        }
+    };
+    found.ok_or_else(|| {
+        let names: Vec<&str> = XFORM_CODES.iter().map(|(_, n)| *n).collect();
+        io_err(
+            py,
+            niitrous_io::Error::Header(format!(
+                "{} is not an xform code; use one of {names:?} or 0 to 5",
+                code.repr().map(|r| r.to_string()).unwrap_or_default()
+            )),
+        )
+    })
+}
+
+/// An image header. Fields are read and set by their standard names:
+/// `header["descrip"]`, `header["pixdim"] = [...]`.
+#[pyclass(name = "Header", module = "niitrous")]
+#[derive(Clone)]
+pub(crate) struct PyHeader {
+    pub(crate) inner: Header,
+}
+
+impl PyHeader {
+    fn nifti(&self) -> &NiftiHeader {
+        let Header::Nifti(header) = &self.inner;
+        header
+    }
+
+    fn nifti_mut(&mut self) -> &mut NiftiHeader {
+        let Header::Nifti(header) = &mut self.inner;
+        header
+    }
+}
+
+#[pymethods]
+impl PyHeader {
+    /// A NIfTI header: `version` 1 or 2.
+    #[new]
+    #[pyo3(signature = (version=1))]
+    fn new(version: u8) -> PyResult<Self> {
+        let version = match version {
+            1 => Version::One,
+            2 => Version::Two,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "NIfTI version {other} does not exist; use 1 or 2"
+                )));
+            }
+        };
+        let header = NiftiHeader {
+            version,
+            ..Default::default()
+        };
+        Ok(Self {
+            inner: Header::Nifti(header),
+        })
+    }
+
+    /// Parses the bytes of a header as they are in a file.
+    #[staticmethod]
+    fn from_bytes(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
+        let header = NiftiHeader::parse(data).map_err(|e| io_err(py, e))?;
+        Ok(Self {
+            inner: Header::Nifti(header),
+        })
+    }
+
+    /// The header as file bytes.
+    fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = self.nifti().to_bytes().map_err(|e| io_err(py, e))?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    fn copy(&self) -> Self {
+        self.clone()
+    }
+
+    /// `"nifti1"` or `"nifti2"`.
+    #[getter]
+    fn format(&self) -> &'static str {
+        self.inner.format()
+    }
+
+    /// Byte order of the file the header came from: `"<"` or `">"`.
+    #[getter]
+    fn endianness(&self) -> &'static str {
+        self.nifti().endian.symbol()
+    }
+
+    fn keys(&self) -> Vec<&'static str> {
+        NiftiHeader::FIELDS.to_vec()
+    }
+
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let out = PyDict::new(py);
+        for name in NiftiHeader::FIELDS {
+            if let Some(value) = self.nifti().get(name) {
+                out.set_item(name, value_to_py(py, value)?)?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn __contains__(&self, name: &str) -> bool {
+        self.nifti().get(name).is_some()
+    }
+
+    fn __getitem__<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+        match self.nifti().get(name) {
+            Some(value) => value_to_py(py, value),
+            None => Err(PyKeyError::new_err(name.to_owned())),
+        }
+    }
+
+    fn __setitem__(
+        &mut self,
+        py: Python<'_>,
+        name: &str,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let value = value_from_py(value)?;
+        self.nifti_mut()
+            .set(name, &value)
+            .map_err(|e| io_err(py, e))
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<Self>()
+            .is_ok_and(|o| o.borrow().inner == self.inner)
+    }
+
+    fn __repr__(&self) -> PyResult<String> {
+        let h = self.nifti();
+        Ok(format!(
+            "Header(format={}, shape={:?}, dtype={}, zooms={:?})",
+            self.inner.format(),
+            h.shape().unwrap_or_default(),
+            h.dtype().map_or("unsupported", DType::name),
+            h.zooms()
+        ))
+    }
+
+    #[getter]
+    fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.nifti().shape().map_err(|e| io_err(py, e))?)
+    }
+
+    /// Element type of the stored voxels, as a numpy dtype.
+    #[getter]
+    fn dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        numpy_dtype(py, self.nifti().dtype().map_err(|e| io_err(py, e))?)
+    }
+
+    /// Voxel sizes, one per dimension.
+    #[getter]
+    fn zooms<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.nifti().zooms())
+    }
+
+    fn set_zooms(&mut self, py: Python<'_>, zooms: Vec<f64>) -> PyResult<()> {
+        self.nifti_mut()
+            .set_zooms(&zooms)
+            .map_err(|e| io_err(py, e))
+    }
+
+    /// `(slope, inter)` applied to stored values on reading, or `None`.
+    #[getter]
+    fn slope_inter(&self, py: Python<'_>) -> PyResult<Option<(f64, f64)>> {
+        self.nifti().slope_inter().map_err(|e| io_err(py, e))
+    }
+
+    #[pyo3(signature = (slope=None, inter=None))]
+    fn set_slope_inter(&mut self, slope: Option<f64>, inter: Option<f64>) {
+        self.nifti_mut()
+            .set_slope_inter(slope.map(|slope| (slope, inter.unwrap_or(0.0))));
+    }
+
+    /// Units of the spatial and time axes, by name.
+    #[getter]
+    fn units(&self) -> (&'static str, &'static str) {
+        self.nifti().units()
+    }
+
+    #[pyo3(signature = (space="unknown", time="unknown"))]
+    fn set_units(&mut self, py: Python<'_>, space: &str, time: &str) -> PyResult<()> {
+        self.nifti_mut()
+            .set_units(space, time)
+            .map_err(|e| io_err(py, e))
+    }
+
+    /// The qform affine; with `coded=True`, `None` when its code is `unknown`.
+    #[pyo3(signature = (coded=false))]
+    fn get_qform<'py>(&self, py: Python<'py>, coded: bool) -> PyResult<Option<Bound<'py, PyAny>>> {
+        if coded && self.nifti().qform_code == 0 {
+            return Ok(None);
+        }
+        affine_to_py(py, &self.nifti().qform()).map(Some)
+    }
+
+    /// The sform affine; with `coded=True`, `None` when its code is `unknown`.
+    #[pyo3(signature = (coded=false))]
+    fn get_sform<'py>(&self, py: Python<'py>, coded: bool) -> PyResult<Option<Bound<'py, PyAny>>> {
+        if coded && self.nifti().sform_code == 0 {
+            return Ok(None);
+        }
+        affine_to_py(py, &self.nifti().sform()).map(Some)
+    }
+
+    /// Stores an affine in the qform, without its shears. `code` is a name such as
+    /// `"scanner"` or a number; left out, a code already set is kept, else `"aligned"`.
+    #[pyo3(signature = (affine, code=None))]
+    fn set_qform(
+        &mut self,
+        py: Python<'_>,
+        affine: &Bound<'_, PyAny>,
+        code: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let code = code_from_py(py, code, self.nifti().qform_code)?;
+        self.nifti_mut().set_qform(&affine_from_py(affine)?, code);
+        Ok(())
+    }
+
+    #[pyo3(signature = (affine, code=None))]
+    fn set_sform(
+        &mut self,
+        py: Python<'_>,
+        affine: &Bound<'_, PyAny>,
+        code: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let code = code_from_py(py, code, self.nifti().sform_code)?;
+        self.nifti_mut().set_sform(&affine_from_py(affine)?, code);
+        Ok(())
+    }
+
+    /// The affine an image with this header has: sform, else qform, else one built
+    /// from the shape and voxel sizes.
+    fn best_affine<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        affine_to_py(py, &self.nifti().best_affine())
+    }
+}
+
+/// A numpy dtype argument as an element type; `None` stays `None`.
+fn wanted_dtype<'py>(
+    py: Python<'py>,
+    dtype: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    match dtype.filter(|d| !d.is_none()) {
+        Some(dtype) => py
+            .import("numpy")?
+            .call_method1("dtype", (dtype,))
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Reads a proxy into a numpy array. Float dtypes are produced directly, in one pass
+/// over the file's bytes; any other dtype is a cast of the scaled array.
+fn read_proxy<'py>(
+    py: Python<'py>,
+    proxy: &ArrayProxy,
+    dtype: Option<&Bound<'py, PyAny>>,
+    scaled: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let dtype = wanted_dtype(py, dtype)?;
+    let name: Option<String> = match &dtype {
+        Some(d) => Some(d.getattr("name")?.extract()?),
+        None => None,
+    };
+    let complex = proxy.dtype().is_complex();
+    let direct = match (name.as_deref(), complex) {
+        (Some("float64"), false) | (Some("complex128"), true) => Some(false),
+        (Some("float32"), false) | (Some("complex64"), true) => Some(true),
+        _ => None,
+    };
+    let data: VoxelData = py
+        .detach(|| match (scaled, direct) {
+            (false, _) => proxy.read_unscaled(),
+            (true, Some(single)) => proxy.read_float(single),
+            (true, None) => proxy.read(),
+        })
+        .map_err(|e| io_err(py, e))?;
+    let array = voxels_to_array(py, data, proxy.shape())?;
+    match dtype {
+        Some(dtype) if !array.getattr("dtype")?.eq(&dtype)? => {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("copy", false)?;
+            array.call_method("astype", (dtype,), Some(&kwargs))
+        }
+        _ => Ok(array),
+    }
+}
+
+/// An array still in its file. `numpy.asarray(proxy)` reads it, applying the header's
+/// scaling; indexing reads it too.
+#[pyclass(name = "ArrayProxy", module = "niitrous", frozen)]
+pub(crate) struct PyArrayProxy {
+    inner: ArrayProxy,
+}
+
+#[pymethods]
+impl PyArrayProxy {
+    #[getter]
+    fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.inner.shape())
+    }
+
+    #[getter]
+    fn ndim(&self) -> usize {
+        self.inner.shape().len()
+    }
+
+    /// Element type as stored in the file.
+    #[getter]
+    fn dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        numpy_dtype(py, self.inner.dtype())
+    }
+
+    #[getter]
+    fn slope(&self) -> f64 {
+        self.inner.slope()
+    }
+
+    #[getter]
+    fn inter(&self) -> f64 {
+        self.inner.inter()
+    }
+
+    /// Where the data starts in the uncompressed file.
+    #[getter]
+    fn offset(&self) -> u64 {
+        self.inner.offset()
+    }
+
+    /// Whether a read can start anywhere in the file at the same cost: true for
+    /// uncompressed files and for gzip files written by niitrous.
+    #[getter]
+    fn seekable(&self) -> bool {
+        self.inner.source().is_seekable()
+    }
+
+    #[getter]
+    fn is_proxy(&self) -> bool {
+        true
+    }
+
+    /// The stored values, without scaling.
+    fn unscaled<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        read_proxy(py, &self.inner, None, false)
+    }
+
+    #[pyo3(signature = (dtype=None, copy=None))]
+    fn __array__<'py>(
+        &self,
+        py: Python<'py>,
+        dtype: Option<&Bound<'py, PyAny>>,
+        copy: Option<bool>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if copy == Some(false) {
+            return Err(PyValueError::new_err(
+                "an ArrayProxy has to be read from its file, which makes a copy",
+            ));
+        }
+        read_proxy(py, &self.inner, dtype, true)
+    }
+
+    fn __getitem__<'py>(
+        &self,
+        py: Python<'py>,
+        key: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        read_proxy(py, &self.inner, None, true)?.get_item(key)
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.shape().first().copied().unwrap_or(0)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ArrayProxy(shape={:?}, dtype={}, slope={}, inter={})",
+            self.inner.shape(),
+            self.inner.dtype().name(),
+            self.inner.slope(),
+            self.inner.inter()
+        )
+    }
+}
+
+enum Voxels {
+    Lazy(ArrayProxy),
+    Array(Py<PyAny>),
+}
+
+/// An image: an array, the affine that places it in space, and a header.
+///
+/// `Image(data, affine)` wraps an array; `niitrous.load(path)` reads one from a file,
+/// leaving the voxels there until they are asked for.
+#[pyclass(name = "Image", module = "niitrous")]
+pub(crate) struct PyImage {
+    header: Py<PyHeader>,
+    affine: Py<PyAny>,
+    voxels: Voxels,
+    extensions: Vec<Extension>,
+    path: Option<PathBuf>,
+}
+
+impl PyImage {
+    fn from_image(py: Python<'_>, image: Image, path: Option<PathBuf>) -> PyResult<Self> {
+        let voxels = match image.proxy() {
+            Some(proxy) => Voxels::Lazy(proxy.clone()),
+            None => {
+                let shape = image.shape().to_vec();
+                let data = image.read().map_err(|e| io_err(py, e))?;
+                Voxels::Array(voxels_to_array(py, data, &shape)?.unbind())
+            }
+        };
+        Ok(Self {
+            affine: affine_to_py(py, &image.affine)?.unbind(),
+            header: Py::new(
+                py,
+                PyHeader {
+                    inner: image.header,
+                },
+            )?,
+            voxels,
+            extensions: image.extensions,
+            path,
+        })
+    }
+
+    /// The image as the Rust layer holds it. An array in memory is copied.
+    fn to_image(&self, py: Python<'_>) -> PyResult<Image> {
+        let header = self.header.borrow(py).inner.clone();
+        let affine = affine_from_py(self.affine.bind(py))?;
+        match &self.voxels {
+            Voxels::Lazy(proxy) => Ok(Image::lazy(
+                header,
+                affine,
+                proxy.clone(),
+                self.extensions.clone(),
+            )),
+            Voxels::Array(array) => {
+                let (data, shape) = array_to_voxels(py, array.bind(py))?;
+                Image::from_parts(header, affine, data, &shape, self.extensions.clone())
+                    .map_err(|e| io_err(py, e))
+            }
+        }
+    }
+
+    fn shape_vec(&self, py: Python<'_>) -> PyResult<Vec<usize>> {
+        match &self.voxels {
+            Voxels::Lazy(proxy) => Ok(proxy.shape().to_vec()),
+            Voxels::Array(array) => array.bind(py).getattr("shape")?.extract(),
+        }
+    }
+}
+
+#[pymethods]
+impl PyImage {
+    /// `data` is any array; `affine` a 4x4 matrix, by default the header's or the
+    /// identity; `header` a `Header` to start from, by default a new NIfTI-1 one.
+    #[new]
+    #[pyo3(signature = (data, affine=None, header=None))]
+    fn new(
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
+        affine: Option<&Bound<'_, PyAny>>,
+        header: Option<&Bound<'_, PyHeader>>,
+    ) -> PyResult<Self> {
+        let array = py.import("numpy")?.call_method1("asarray", (data,))?;
+        let dtype = dtype_of(&array.getattr("dtype")?)?;
+        let shape: Vec<usize> = array.getattr("shape")?.extract()?;
+        let given = affine
+            .filter(|a| !a.is_none())
+            .map(affine_from_py)
+            .transpose()?;
+        let (header, affine) = match header {
+            Some(header) => {
+                let mut header = header.borrow().clone();
+                let nifti = header.nifti_mut();
+                nifti.set_shape(&shape).map_err(|e| io_err(py, e))?;
+                nifti.set_dtype(dtype);
+                let affine = given.unwrap_or_else(|| nifti.best_affine());
+                (header, affine)
+            }
+            None => {
+                let affine = given.unwrap_or(niitrous_io::affine::IDENTITY);
+                let nifti =
+                    NiftiHeader::for_image(&shape, dtype, &affine).map_err(|e| io_err(py, e))?;
+                (
+                    PyHeader {
+                        inner: Header::Nifti(nifti),
+                    },
+                    affine,
+                )
+            }
+        };
+        Ok(Self {
+            header: Py::new(py, header)?,
+            affine: affine_to_py(py, &affine)?.unbind(),
+            voxels: Voxels::Array(array.unbind()),
+            extensions: Vec::new(),
+            path: None,
+        })
+    }
+
+    #[getter]
+    fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.shape_vec(py)?)
+    }
+
+    #[getter]
+    fn ndim(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.shape_vec(py)?.len())
+    }
+
+    /// Element type of the voxels as stored: on disk for an image still in its file.
+    #[getter]
+    fn dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match &self.voxels {
+            Voxels::Lazy(proxy) => numpy_dtype(py, proxy.dtype()),
+            Voxels::Array(array) => array.bind(py).getattr("dtype"),
+        }
+    }
+
+    /// The 4x4 voxel-to-world matrix. Written to the header on saving.
+    #[getter]
+    fn get_affine<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
+        self.affine.bind(py).clone()
+    }
+
+    #[setter]
+    fn set_affine(&mut self, py: Python<'_>, affine: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.affine = affine_to_py(py, &affine_from_py(affine)?)?.unbind();
+        Ok(())
+    }
+
+    #[getter]
+    fn get_header(&self, py: Python<'_>) -> Py<PyHeader> {
+        self.header.clone_ref(py)
+    }
+
+    /// Voxel sizes of the spatial axes, from the affine.
+    #[getter]
+    fn zooms<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let affine = affine_from_py(self.affine.bind(py))?;
+        PyTuple::new(py, niitrous_io::affine::voxel_sizes(&affine))
+    }
+
+    /// The voxels: an `ArrayProxy` while they are still in the file, else the array.
+    #[getter]
+    fn dataobj<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(match &self.voxels {
+            Voxels::Lazy(proxy) => Bound::new(
+                py,
+                PyArrayProxy {
+                    inner: proxy.clone(),
+                },
+            )?
+            .into_any(),
+            Voxels::Array(array) => array.bind(py).clone(),
+        })
+    }
+
+    #[setter]
+    fn set_dataobj(&mut self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<()> {
+        let array = py.import("numpy")?.call_method1("asarray", (data,))?;
+        dtype_of(&array.getattr("dtype")?)?;
+        self.voxels = Voxels::Array(array.unbind());
+        Ok(())
+    }
+
+    /// Whether the voxels are in memory rather than in the file.
+    #[getter]
+    fn in_memory(&self) -> bool {
+        matches!(self.voxels, Voxels::Array(_))
+    }
+
+    /// The file the image was loaded from.
+    #[getter]
+    fn path(&self) -> Option<PathBuf> {
+        self.path.clone()
+    }
+
+    /// Header extensions as `(code, content)` pairs.
+    #[getter]
+    fn get_extensions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let out = PyList::empty(py);
+        for extension in &self.extensions {
+            out.append((extension.code, PyBytes::new(py, extension.trimmed())))?;
+        }
+        Ok(out)
+    }
+
+    #[setter]
+    fn set_extensions(&mut self, extensions: Vec<(i32, Vec<u8>)>) {
+        self.extensions = extensions
+            .into_iter()
+            .map(|(code, content)| Extension::new(code, content))
+            .collect();
+    }
+
+    /// The voxels as a numpy array.
+    ///
+    /// With `scaled` (the default) the header's scaling is applied, giving `float64`
+    /// where there is one and the stored type where there is not. `dtype` asks for
+    /// another type; `float32` and `float64` are produced directly from the file.
+    /// Nothing is cached: each call reads the file again.
+    #[pyo3(signature = (dtype=None, *, scaled=true))]
+    fn numpy<'py>(
+        &self,
+        py: Python<'py>,
+        dtype: Option<&Bound<'py, PyAny>>,
+        scaled: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        match &self.voxels {
+            Voxels::Lazy(proxy) => read_proxy(py, proxy, dtype, scaled),
+            Voxels::Array(array) => match wanted_dtype(py, dtype)? {
+                Some(dtype) => py.import("numpy")?.call_method1("asarray", (array, dtype)),
+                None => Ok(array.bind(py).clone()),
+            },
+        }
+    }
+
+    /// The voxels as floating point, scaled: `numpy(dtype)` for a float `dtype`.
+    #[pyo3(signature = (dtype=None))]
+    fn get_fdata<'py>(
+        &self,
+        py: Python<'py>,
+        dtype: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let numpy = py.import("numpy")?;
+        let dtype = match wanted_dtype(py, dtype)? {
+            Some(dtype) => dtype,
+            None => numpy.call_method1("dtype", ("float64",))?,
+        };
+        let kind: String = dtype.getattr("kind")?.extract()?;
+        if kind != "f" && kind != "c" {
+            return Err(PyValueError::new_err(format!(
+                "get_fdata gives floating point; {dtype} is not"
+            )));
+        }
+        let complex = match &self.voxels {
+            Voxels::Lazy(proxy) => proxy.dtype().is_complex(),
+            Voxels::Array(array) => {
+                array
+                    .bind(py)
+                    .getattr("dtype")?
+                    .getattr("kind")?
+                    .extract::<String>()?
+                    == "c"
+            }
+        };
+        // Complex data stays complex, at the precision asked for.
+        let dtype = if complex && kind == "f" {
+            let size: usize = dtype.getattr("itemsize")?.extract()?;
+            numpy.call_method1(
+                "dtype",
+                (if size <= 4 { "complex64" } else { "complex128" },),
+            )?
+        } else {
+            dtype
+        };
+        self.numpy(py, Some(&dtype), true)
+    }
+
+    /// Reads the voxels into memory, scaled, so later access does not touch the file.
+    fn load_data(&mut self, py: Python<'_>) -> PyResult<()> {
+        if let Voxels::Lazy(proxy) = &self.voxels {
+            self.voxels = Voxels::Array(read_proxy(py, proxy, None, true)?.unbind());
+        }
+        Ok(())
+    }
+
+    /// Writes the image to `path`. The extension chooses the format (`.nii`, or `.hdr`
+    /// / `.img` for a pair) and the suffix the compression (`.gz`, `.zst`, none).
+    /// `options` override settings for this call (`gzip_level`, `gzip_indexed`, ...).
+    ///
+    /// An image still in its file is copied without rescaling; an array is written in
+    /// its own element type.
+    #[pyo3(signature = (path, **options))]
+    fn save(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        options: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<PathBuf> {
+        let resolved = py.import("niitrous.settings")?.call_method1(
+            "resolve",
+            (
+                py.None(),
+                options.cloned().unwrap_or_else(|| PyDict::new(py)),
+            ),
+        )?;
+        let write_options = resolved.cast::<PySettings>()?.get().inner.write_options();
+        let image = self.to_image(py)?;
+        py.detach(|| image.save(&path, &write_options))
+            .map_err(|e| io_err(py, e))?;
+        Ok(path)
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let dtype: String = self
+            .dtype(py)?
+            .getattr("name")
+            .and_then(|n| n.extract())
+            .unwrap_or_else(|_| "colour".to_owned());
+        Ok(format!(
+            "Image(shape={:?}, dtype={dtype}, format={}, {})",
+            self.shape_vec(py)?,
+            self.header.borrow(py).inner.format(),
+            if self.in_memory() {
+                "in memory"
+            } else {
+                "on disk"
+            }
+        ))
+    }
+}
+
+/// Reads an image. The voxels stay in the file until they are asked for.
+#[pyfunction]
+pub(crate) fn load(py: Python<'_>, path: PathBuf) -> PyResult<PyImage> {
+    let image = py
+        .detach(|| Image::load(&path))
+        .map_err(|e| io_err(py, e))?;
+    PyImage::from_image(py, image, Some(path))
+}

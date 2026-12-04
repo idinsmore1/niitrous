@@ -526,7 +526,15 @@ impl NiftiHeader {
     pub fn qform(&self) -> Affine {
         let [b, c, d] = self.quatern;
         // `fillpositive`: the scalar part is whatever makes the quaternion unit length.
-        let a = (1.0 - (b * b + c * c + d * d)).max(0.0).sqrt();
+        // nibabel does this in the precision of the stored fields, which decides whether
+        // a quaternion a hair over unit length gets a scalar part of exactly zero.
+        let a = match self.version {
+            Version::One => {
+                let (b, c, d) = (b as f32, c as f32, d as f32);
+                f64::from((1.0 - (b * b + c * c + d * d)).max(0.0).sqrt())
+            }
+            Version::Two => (1.0 - (b * b + c * c + d * d)).max(0.0).sqrt(),
+        };
         let rotation = quat_to_mat([a, b, c, d]);
         let qfac = if self.pixdim[0] == -1.0 { -1.0 } else { 1.0 };
         let zooms = [self.pixdim[1], self.pixdim[2], self.pixdim[3] * qfac];
@@ -925,7 +933,8 @@ mod tests {
             [5.0, 6.0, 7.0],
         );
         h.set_qform(&oblique, 1);
-        assert!(close(&h.best_affine(), &oblique, 1e-9));
+        // To the precision of the float32 quaternion a NIfTI-1 header holds.
+        assert!(close(&h.best_affine(), &oblique, 1e-5));
     }
 
     #[test]

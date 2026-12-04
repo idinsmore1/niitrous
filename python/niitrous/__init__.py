@@ -1,8 +1,13 @@
-"""niitrous: fast DICOM to NIfTI conversion.
+"""niitrous: fast DICOM to NIfTI conversion, and reading and writing the images.
 
 ::
 
     import niitrous as nt
+
+    img = nt.load("scan.nii.gz")              # header now, voxels when asked for
+    img.shape, img.affine, img.header["descrip"]
+    data = img.numpy()                        # or img.get_fdata(), img.dataobj[...]
+    nt.Image(data * 2, img.affine).save("doubled.nii.gz")
 
     for series in nt.scan("study/"):          # what is in there?
         print(series)
@@ -16,17 +21,25 @@ any setting can also be passed to a call as a keyword argument.
 
 from . import compat, config, exceptions, settings
 from ._api import convert, normalize_name, read, scan
-from ._core import HAS_CODECS, HAS_ZSTD, Settings, __version__
+from ._core import HAS_CODECS, HAS_ZSTD, ArrayProxy, Header, Image, Settings, __version__, load
+from ._image import save
 from ._types import Report, Series, SeriesResult, Volume
 from .exceptions import (
     ConfigError,
     DicomReadError,
+    HeaderError,
+    ImageFileError,
     NiitrousError,
     UnsupportedError,
     ValidationError,
 )
 
 __all__ = [
+    "load",
+    "save",
+    "Image",
+    "Header",
+    "ArrayProxy",
     "scan",
     "read",
     "convert",
@@ -41,6 +54,8 @@ __all__ = [
     "DicomReadError",
     "UnsupportedError",
     "ConfigError",
+    "ImageFileError",
+    "HeaderError",
     "config",
     "settings",
     "compat",

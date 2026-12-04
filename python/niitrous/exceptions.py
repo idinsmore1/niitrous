@@ -14,6 +14,8 @@ __all__ = [
     "DicomReadError",
     "UnsupportedError",
     "ConfigError",
+    "ImageFileError",
+    "HeaderError",
 ]
 
 
@@ -63,3 +65,11 @@ class UnsupportedError(NiitrousError):
 
 class ConfigError(NiitrousError, ValueError):
     """An unknown setting, an invalid value, or an unreadable settings file."""
+
+
+class ImageFileError(NiitrousError):
+    """The file is not an image niitrous reads, or it is cut short or damaged."""
+
+
+class HeaderError(NiitrousError, ValueError):
+    """A header field was given, or holds, a value its format does not allow."""

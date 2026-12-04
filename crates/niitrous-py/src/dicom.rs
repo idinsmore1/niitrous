@@ -7,8 +7,8 @@ use niitrous_core::naming;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
+use crate::array::voxels_to_numpy;
 use crate::errors::to_pyerr;
-use crate::io::voxels_to_numpy;
 use crate::settings::PySettings;
 use crate::util::json_to_py;
 

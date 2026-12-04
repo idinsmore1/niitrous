@@ -80,6 +80,21 @@ impl Image {
         })
     }
 
+    /// An image in memory with a header of the caller's choosing. The header's shape
+    /// and element type are brought into line with the data when the image is saved.
+    pub fn from_parts(
+        header: Header,
+        affine: Affine,
+        data: VoxelData,
+        shape: &[usize],
+        extensions: Vec<Extension>,
+    ) -> Result<Self> {
+        let mut image = Self::new(data, shape, affine)?;
+        image.header = header;
+        image.extensions = extensions;
+        Ok(image)
+    }
+
     /// An image whose data is still in its file.
     pub fn lazy(
         header: Header,
