@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import niitrous as nt
+import niitrous as nit
 
 nibabel = pytest.importorskip("nibabel")
 pytest.importorskip("scipy")  # nibabel reads and writes SPM `.mat` files with it
@@ -53,7 +53,7 @@ def test_reads_analyze_written_by_nibabel(tmp_path, flavor, dtype, endian):
     expected = nibabel.load(path)
 
     for name in (path, path.with_suffix(".hdr")):
-        image = nt.load(name)
+        image = nit.load(name)
         assert image.header.format == "spm2" and image.header.endianness == endian
         assert image.shape == expected.shape and image.dtype == np.dtype(dtype)
         assert np.allclose(image.affine, expected.affine)
@@ -71,7 +71,7 @@ def test_reads_analyze_written_by_nibabel(tmp_path, flavor, dtype, endian):
 @pytest.mark.parametrize("name", ["y.img", "y.hdr.gz"])
 def test_nibabel_reads_analyze_written_by_niitrous(tmp_path, flavor, name):
     data = values("int16")
-    image = nt.Image(data, AFFINE, nt.Header(flavor))
+    image = nit.Image(data, AFFINE, nit.Header(flavor))
     assert image.header.format == flavor
     path = image.save(tmp_path / name)
     loaded = nibabel.load(path)
@@ -86,30 +86,30 @@ def test_nibabel_reads_analyze_written_by_niitrous(tmp_path, flavor, name):
         assert np.allclose(loaded.affine, nibabel.load(tmp_path / "ref.img").affine)
     else:
         assert np.allclose(loaded.affine, AFFINE)
-    assert np.allclose(nt.load(path).affine, loaded.affine)
+    assert np.allclose(nit.load(path).affine, loaded.affine)
 
 
 def test_analyze_scaling_and_types(tmp_path):
     data = np.random.default_rng(1).normal(10, 4, (3, 4, 5)).astype(np.float32)
-    path = nt.Image(data, AFFINE, nt.Header("spm2")).save(tmp_path / "s.img", dtype="int16")
+    path = nit.Image(data, AFFINE, nit.Header("spm2")).save(tmp_path / "s.img", dtype="int16")
     loaded = nibabel.load(path)
     assert loaded.get_data_dtype() == np.int16
     assert np.abs(loaded.get_fdata() - data).max() < 1e-3
-    assert np.array_equal(nt.load(path).get_fdata(), loaded.get_fdata())
+    assert np.array_equal(nit.load(path).get_fdata(), loaded.get_fdata())
 
-    with pytest.raises(nt.UnsupportedError, match="scaling"):
-        nt.Image(data, AFFINE, nt.Header("analyze")).save(tmp_path / "a.img", dtype="int16")
-    with pytest.raises(nt.UnsupportedError, match="uint16"):
-        nt.Image(values("uint16"), AFFINE, nt.Header("spm2")).save(tmp_path / "u.img")
+    with pytest.raises(nit.UnsupportedError, match="scaling"):
+        nit.Image(data, AFFINE, nit.Header("analyze")).save(tmp_path / "a.img", dtype="int16")
+    with pytest.raises(nit.UnsupportedError, match="uint16"):
+        nit.Image(values("uint16"), AFFINE, nit.Header("spm2")).save(tmp_path / "u.img")
     # A NIfTI header and an Analyze name make a NIfTI pair.
-    pair = nt.Image(values("uint16"), AFFINE).save(tmp_path / "n.img")
-    assert nt.load(pair).header.format == "nifti1"
+    pair = nit.Image(values("uint16"), AFFINE).save(tmp_path / "n.img")
+    assert nit.load(pair).header.format == "nifti1"
     assert isinstance(nibabel.load(pair), nibabel.Nifti1Pair)
 
 
 def test_analyze_header():
     raw = (DATA / "analyze.hdr").read_bytes()
-    header = nt.Header.from_bytes(raw)
+    header = nit.Header.from_bytes(raw)
     expected = nibabel.Spm2AnalyzeHeader.from_fileobj(open(DATA / "analyze.hdr", "rb"))  # noqa: SIM115
     assert header.format == "spm2" and header.endianness == expected.endianness
     same_fields(header, expected)
@@ -120,10 +120,10 @@ def test_analyze_header():
     assert header.slope_inter == (None if slope is None else (slope, inter))
 
     for flavor, cls in ANALYZE.items():
-        ours, theirs = nt.Header(flavor), cls.header_class()
+        ours, theirs = nit.Header(flavor), cls.header_class()
         assert ours.to_bytes() == theirs.binaryblock, flavor
         assert ours.keys() == list(theirs.keys()), flavor
-    with pytest.raises(nt.HeaderError, match="NIfTI"):
+    with pytest.raises(nit.HeaderError, match="NIfTI"):
         header.get_qform()
     with pytest.raises(KeyError):
         header["quatern_b"]
@@ -135,7 +135,7 @@ def test_analyze_header():
 def test_reads_mgz():
     path = DATA / "test.mgz"
     expected = nibabel.load(path)
-    image = nt.load(path)
+    image = nit.load(path)
     assert image.header.format == "mgh" and image.header.endianness == ">"
     assert image.shape == expected.shape and image.dtype == expected.get_data_dtype().newbyteorder("=")
     assert np.allclose(image.affine, expected.affine)
@@ -147,7 +147,7 @@ def test_reads_mgz():
     assert image.header.slope_inter is None
     plain = gzip.decompress(path.read_bytes())
     assert image.header.to_bytes() == plain[:284]
-    assert nt.Header.from_bytes(plain[:284]).format == "mgh"
+    assert nit.Header.from_bytes(plain[:284]).format == "mgh"
 
 
 @pytest.mark.parametrize("dtype", ["uint8", "int16", "int32", "float32"])
@@ -163,14 +163,14 @@ def test_mgh_both_ways(tmp_path, dtype, shape, suffix):
     theirs = tmp_path / f"theirs{suffix}"
     MGHImage(data, AFFINE, header).to_filename(theirs)
     expected = nibabel.load(theirs)
-    image = nt.load(theirs)
+    image = nit.load(theirs)
     assert image.shape == shape and image.dtype == np.dtype(dtype)
     assert np.array_equal(image.numpy(), data)
     assert np.allclose(image.affine, expected.affine)
     assert np.allclose(image.header.zooms, expected.header.get_zooms())
     same_fields(image.header, expected.header)
 
-    ours = nt.Image(data, AFFINE, nt.Header("mgh"))
+    ours = nit.Image(data, AFFINE, nit.Header("mgh"))
     if len(shape) == 4:
         ours.header["tr"] = 2.5
     path = ours.save(tmp_path / f"ours{suffix}")
@@ -181,13 +181,13 @@ def test_mgh_both_ways(tmp_path, dtype, shape, suffix):
     assert np.allclose(loaded.affine, AFFINE, atol=1e-5)
     assert np.allclose(loaded.header.get_zooms(), expected.header.get_zooms())
     # Round-tripping an MGH/MGZ file preserves the exact bytes.
-    copy = nt.load(theirs).save(tmp_path / "copy.mgh")
+    copy = nit.load(theirs).save(tmp_path / "copy.mgh")
     plain = gzip.decompress(theirs.read_bytes()) if suffix == ".mgz" else theirs.read_bytes()
     assert copy.read_bytes() == plain[: len(copy.read_bytes())]
 
 
 def test_conversions(tmp_path):
-    source = nt.load(DATA / "anatomical.nii")
+    source = nit.load(DATA / "anatomical.nii")
     expected = nibabel.load(DATA / "anatomical.nii")
     data = np.asarray(expected.dataobj)
 
@@ -197,7 +197,7 @@ def test_conversions(tmp_path):
     assert np.allclose(loaded.affine, expected.affine, atol=1e-4)
     assert np.allclose(loaded.header.get_zooms(), expected.header.get_zooms(), atol=1e-6)
 
-    back = nt.load(mgz).save(tmp_path / "b.nii.gz")
+    back = nit.load(mgz).save(tmp_path / "b.nii.gz")
     loaded = nibabel.load(back)
     assert isinstance(loaded, nibabel.Nifti1Image)
     assert np.array_equal(np.asarray(loaded.dataobj), data)
@@ -208,9 +208,9 @@ def test_conversions(tmp_path):
     assert header["descrip"] == source.header["descrip"]
     assert source.header.convert("nifti2")["sizeof_hdr"] == 540
     assert source.header.convert("nifti1") == source.header
-    with pytest.raises(nt.HeaderError):
+    with pytest.raises(nit.HeaderError):
         source.header.convert("minc")
-    with pytest.raises(nt.UnsupportedError):
-        nt.Image(np.zeros((2, 2, 2)), np.eye(4)).save(tmp_path / "f64.mgz")
-    path = nt.Image(np.ones((2, 2, 2)), np.eye(4)).save(tmp_path / "f32.mgz", dtype="float32")
+    with pytest.raises(nit.UnsupportedError):
+        nit.Image(np.zeros((2, 2, 2)), np.eye(4)).save(tmp_path / "f64.mgz")
+    path = nit.Image(np.ones((2, 2, 2)), np.eye(4)).save(tmp_path / "f32.mgz", dtype="float32")
     assert nibabel.load(path).get_data_dtype() == np.dtype(">f4")

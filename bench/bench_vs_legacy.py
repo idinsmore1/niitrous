@@ -29,7 +29,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-import niitrous as nt
+import niitrous as nit
 
 DATA = Path(__file__).resolve().parent.parent / "legacy" / "dicom2nifti" / "tests" / "data"
 
@@ -149,7 +149,7 @@ def scaling(threads: list[int], repeat: int) -> None:
             for count in threads:
                 ours = best_of(
                     repeat,
-                    lambda out: nt.convert(
+                    lambda out: nit.convert(
                         source, out, sidecar=False, orientation="LAS", threads=count
                     ).raise_for_errors(),
                 )
@@ -173,10 +173,10 @@ def sizes(repeat: int) -> None:
                 with tempfile.TemporaryDirectory() as tmp:
                     run(Path(tmp))
                     path = Path(tmp) / name
-                    rows.append((label, path.stat().st_size, seconds, nt.load(path).dtype))
+                    rows.append((label, path.stat().st_size, seconds, nit.load(path).dtype))
 
             def ours(out: Path, **options) -> None:
-                nt.convert(source, out / "a.nii.gz", sidecar=False, orientation="LAS", **options)
+                nit.convert(source, out / "a.nii.gz", sidecar=False, orientation="LAS", **options)
 
             raw = 300 * 512 * 512 * 2  # the 16-bit pixels stored in the DICOM files
             measure(
@@ -250,7 +250,7 @@ def main() -> int:
         )
         ours = best_of(
             args.repeat,
-            lambda out: nt.convert(
+            lambda out: nit.convert(
                 dicom_dir, out, sidecar=False, orientation="LAS"
             ).raise_for_errors(),
         )

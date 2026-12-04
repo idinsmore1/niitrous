@@ -320,6 +320,18 @@ fn unsupported(message: &str) -> Error {
     }
 }
 
+fn supported(dtype: DType) -> Result<()> {
+    if dtype.is_colour() {
+        return Err(unsupported("color images cannot be resampled"));
+    }
+    if matches!(dtype, DType::I64 | DType::U64) || dtype.is_complex() {
+        return Err(unsupported(
+            "64-bit integer and complex images cannot be resampled",
+        ));
+    }
+    Ok(())
+}
+
 /// `resample_nifti_images`: resamples one or more volumes into a single orthogonal one
 /// that covers them all. The new axes follow the first image's first two axes; voxels
 /// no image covers get `padding`. Where images overlap, the first one wins unless its
@@ -335,16 +347,8 @@ pub fn resample(
     let first = images
         .first()
         .ok_or_else(|| unsupported("nothing to resample"))?;
-    if images.iter().any(|i| i.data.dtype().is_colour()) {
-        return Err(unsupported("color images cannot be resampled"));
-    }
-    if images
-        .iter()
-        .any(|i| matches!(i.data.dtype(), DType::I64 | DType::U64) || i.data.dtype().is_complex())
-    {
-        return Err(unsupported(
-            "64-bit integer and complex images cannot be resampled",
-        ));
+    for image in images {
+        supported(image.data.dtype())?;
     }
     let voxel_size = voxel_size.unwrap_or_else(|| {
         images
@@ -448,6 +452,479 @@ pub fn resample(
         out_shape,
         new_affine,
     ))
+}
+
+/// How [`resample_spacing`] interpolates between voxels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interpolation {
+    /// The value of the closest voxel.
+    Nearest,
+    /// Trilinear.
+    Linear,
+    /// Cubic B-spline through the voxel values (with the prefilter, like ITK's
+    /// `BSplineInterpolateImageFunction` of order 3).
+    Cubic,
+}
+
+impl std::str::FromStr for Interpolation {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "nearest" => Ok(Self::Nearest),
+            "linear" => Ok(Self::Linear),
+            "cubic" => Ok(Self::Cubic),
+            _ => Err(unsupported(&format!(
+                "unknown interpolation `{name}`: expected nearest, linear or cubic"
+            ))),
+        }
+    }
+}
+
+/// The floating-point type a volume is interpolated in.
+trait Real:
+    Sample + Default + std::ops::Mul<Output = Self> + std::ops::Add<Output = Self> + std::ops::AddAssign
+{
+}
+impl Real for f32 {}
+impl Real for f64 {}
+
+/// Rows at least this long are combined on several threads.
+const PARALLEL_ROW: usize = 1 << 15;
+
+/// `dst = a * dst + b * src`, the one loop the prefilter is made of.
+#[inline]
+fn combine<F: Real>(dst: &mut [F], a: f64, b: f64, src: &[F]) {
+    let (a, b) = (F::from_f64(a), F::from_f64(b));
+    let apply = |dst: &mut [F], src: &[F]| {
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = a * *d + b * s;
+        }
+    };
+    if dst.len() >= PARALLEL_ROW {
+        dst.par_chunks_mut(4096)
+            .zip(src.par_chunks(4096))
+            .for_each(|(d, s)| apply(d, s));
+    } else {
+        apply(dst, src);
+    }
+}
+
+/// The pole of the cubic B-spline prefilter.
+const POLE: f64 = -0.267_949_192_431_122_7; // sqrt(3) - 2
+/// The gain of one prefilter pass, `(1 - POLE) * (1 - 1 / POLE)`.
+const GAIN: f64 = 6.0;
+/// `POLE` to this power is below double precision.
+const HORIZON: usize = 30;
+
+/// Turns samples into cubic B-spline coefficients in place, along the axis that steps
+/// through `data` in rows of `row` elements. Mirror boundaries, as in ITK's
+/// `BSplineDecompositionImageFilter`. The samples must already carry [`GAIN`].
+fn prefilter_rows<F: Real>(data: &mut [F], row: usize) {
+    let n = data.len() / row;
+    if n < 2 {
+        return;
+    }
+    let z = POLE;
+    // The first causal coefficient: the sum over the mirrored signal.
+    let (first, rest) = data.split_at_mut(row);
+    if n > HORIZON {
+        for k in 1..HORIZON {
+            combine(first, 1.0, z.powi(k as i32), &rest[(k - 1) * row..k * row]);
+        }
+    } else {
+        let period = (2 * n - 2) as i32;
+        for k in 1..n {
+            let mut weight = z.powi(k as i32);
+            if k < n - 1 {
+                weight += z.powi(period - k as i32);
+            }
+            combine(first, 1.0, weight, &rest[(k - 1) * row..k * row]);
+        }
+        let scale = F::from_f64(1.0 / (1.0 - z.powi(period)));
+        for v in first.iter_mut() {
+            *v = *v * scale;
+        }
+    }
+    for k in 1..n {
+        let (before, after) = data.split_at_mut(k * row);
+        combine(&mut after[..row], 1.0, z, &before[(k - 1) * row..]);
+    }
+    let (before, last) = data.split_at_mut((n - 1) * row);
+    let scale = z / (z * z - 1.0);
+    combine(last, scale, scale * z, &before[(n - 2) * row..]);
+    for k in (0..n - 1).rev() {
+        let (before, after) = data.split_at_mut((k + 1) * row);
+        combine(&mut before[k * row..], -z, z, &after[..row]);
+    }
+}
+
+/// One output row: the weighted sum of the input rows a tap names.
+fn blend_row<F: Real>(out: &mut [F], input: &[F], tap: &Taps, count: usize) {
+    let row = out.len();
+    out.fill(F::default());
+    for k in 0..count {
+        let weight = F::from_f64(tap.weight[k]);
+        let source = &input[tap.index[k] * row..][..row];
+        for (o, &s) in out.iter_mut().zip(source) {
+            *o += weight * s;
+        }
+    }
+}
+
+/// Interpolation along x, where the samples of a row are neighbours in memory.
+fn gather<S: Sample, F: Real>(source: &[S], nx: usize, taps: &[Taps], count: usize) -> Vec<F> {
+    let mut out = vec![F::default(); source.len() / nx * taps.len()];
+    out.par_chunks_mut(taps.len())
+        .zip(source.par_chunks(nx))
+        .for_each(|(out, row)| {
+            for (o, tap) in out.iter_mut().zip(taps) {
+                let mut sum = 0.0;
+                for k in 0..count {
+                    sum += tap.weight[k] * row[tap.index[k]].to_f64();
+                }
+                *o = F::from_f64(sum);
+            }
+        });
+    out
+}
+
+/// The taps of every output voxel along each axis. `None` for an axis that is kept.
+type AxisTaps = [Option<Vec<Taps>>; 3];
+
+/// Linear or cubic interpolation of one volume, one axis at a time.
+fn interpolate<T: Sample, F: Real>(
+    input: &[T],
+    shape: [usize; 3],
+    out_shape: [usize; 3],
+    taps: &AxisTaps,
+    order: usize,
+) -> Vec<T> {
+    let count = order + 1;
+    let [nx, ny, nz] = shape;
+    let [ox, oy, _] = out_shape;
+
+    let mut data: Vec<F> = if order == 3 {
+        // Coefficients first, along the axes that are interpolated.
+        let filtered = taps.iter().filter(|t| t.is_some()).count();
+        let gain = GAIN.powi(filtered as i32);
+        let mut data: Vec<F> = input
+            .par_iter()
+            .map(|v| F::from_f64(v.to_f64() * gain))
+            .collect();
+        if taps[0].is_some() {
+            data.par_chunks_mut(nx)
+                .for_each(|line| prefilter_rows(line, 1));
+        }
+        if taps[1].is_some() {
+            data.par_chunks_mut(nx * ny)
+                .for_each(|slice| prefilter_rows(slice, nx));
+        }
+        if taps[2].is_some() {
+            prefilter_rows(&mut data, nx * ny);
+        }
+        match &taps[0] {
+            Some(taps) => gather(&data, nx, taps, count),
+            None => data,
+        }
+    } else {
+        match &taps[0] {
+            Some(taps) => gather(input, nx, taps, count),
+            None => input.par_iter().map(|v| F::from_f64(v.to_f64())).collect(),
+        }
+    };
+
+    // Along y and z, whole rows and planes are blended, which vectorizes.
+    if let Some(taps) = &taps[1] {
+        let mut out = vec![F::default(); ox * oy * nz];
+        out.par_chunks_mut(ox * oy)
+            .zip(data.par_chunks(ox * ny))
+            .for_each(|(out, slice)| {
+                for (row, tap) in out.chunks_mut(ox).zip(taps) {
+                    blend_row(row, slice, tap, count);
+                }
+            });
+        data = out;
+    }
+    let Some(taps) = &taps[2] else {
+        return data.par_iter().map(|v| T::from_f64(v.to_f64())).collect();
+    };
+    // The last pass writes the voxel type itself, a plane at a time, so the result is
+    // never held in floating point as well.
+    let mut out = vec![T::from_f64(0.0); ox * oy * taps.len()];
+    out.par_chunks_mut(ox * oy)
+        .zip(taps.par_iter())
+        .for_each_init(
+            || vec![F::default(); ox * oy],
+            |blended, (plane, tap)| {
+                blend_row(blended, &data, tap, count);
+                for (o, v) in plane.iter_mut().zip(blended.iter()) {
+                    *o = T::from_f64(v.to_f64());
+                }
+            },
+        );
+    out
+}
+
+/// The taps of one output voxel along an axis that may be kept.
+fn tap_of(taps: &Option<Vec<Taps>>, o: usize) -> Taps {
+    match taps {
+        Some(taps) => taps[o],
+        None => {
+            let mut tap = Taps {
+                index: [o; MAX_TAPS],
+                weight: [0.0; MAX_TAPS],
+            };
+            tap.weight[0] = 1.0;
+            tap
+        }
+    }
+}
+
+/// Linear interpolation of one volume in a single pass over the output. [`interpolate`]
+/// reads the whole input, so this is the cheaper one when the output is the smaller.
+fn linear_direct<T: Sample>(
+    input: &[T],
+    shape: [usize; 3],
+    out_shape: [usize; 3],
+    taps: &AxisTaps,
+) -> Vec<T> {
+    // A kept axis has a second tap of weight 0, so every axis has two.
+    let tx: Vec<Taps> = (0..out_shape[0]).map(|o| tap_of(&taps[0], o)).collect();
+    let ty: Vec<Taps> = (0..out_shape[1]).map(|o| tap_of(&taps[1], o)).collect();
+    let tz: Vec<Taps> = (0..out_shape[2]).map(|o| tap_of(&taps[2], o)).collect();
+    let mut output = vec![T::from_f64(0.0); out_shape.iter().product()];
+    output
+        .par_chunks_mut(out_shape[0] * out_shape[1])
+        .zip(tz.par_iter())
+        .for_each(|(plane, t2)| {
+            for (row, t1) in plane.chunks_mut(out_shape[0]).zip(&ty) {
+                // The four input rows this output row is blended from.
+                let rows: [(&[T], f64); 4] = std::array::from_fn(|i| {
+                    let (b, c) = (i & 1, i >> 1);
+                    let start = shape[0] * (t1.index[b] + shape[1] * t2.index[c]);
+                    (&input[start..][..shape[0]], t1.weight[b] * t2.weight[c])
+                });
+                for (o, t0) in row.iter_mut().zip(&tx) {
+                    let (i0, i1) = (t0.index[0], t0.index[1]);
+                    let mut sum = 0.0;
+                    for (source, weight) in rows {
+                        sum += weight
+                            * (t0.weight[0] * source[i0].to_f64()
+                                + t0.weight[1] * source[i1].to_f64());
+                    }
+                    *o = T::from_f64(sum);
+                }
+            }
+        });
+    output
+}
+
+/// Nearest-neighbour resampling of one volume.
+fn nearest<T: Sample>(
+    input: &[T],
+    shape: [usize; 3],
+    out_shape: [usize; 3],
+    taps: &AxisTaps,
+) -> Vec<T> {
+    let index = |axis: usize| -> Vec<usize> {
+        (0..out_shape[axis])
+            .map(|o| tap_of(&taps[axis], o).index[0])
+            .collect()
+    };
+    let (ix, iy, iz) = (index(0), index(1), index(2));
+    let mut output = vec![T::from_f64(0.0); out_shape.iter().product()];
+    output
+        .par_chunks_mut(out_shape[0] * out_shape[1])
+        .zip(iz.par_iter())
+        .for_each(|(plane, &z)| {
+            for (row, &y) in plane.chunks_mut(out_shape[0]).zip(&iy) {
+                let source = &input[shape[0] * (y + shape[1] * z)..][..shape[0]];
+                for (o, &x) in row.iter_mut().zip(&ix) {
+                    *o = source[x];
+                }
+            }
+        });
+    output
+}
+
+/// Label resampling of one volume: every tap adds its weight to the label it holds, and
+/// the label with the most weight wins (the lower one on a tie). The same as
+/// interpolating each label's mask with these weights and taking the largest, so no
+/// value appears that is not in the input.
+fn vote<T: Sample>(
+    input: &[T],
+    shape: [usize; 3],
+    out_shape: [usize; 3],
+    taps: &AxisTaps,
+    order: usize,
+) -> Vec<T> {
+    const MAX_LABELS: usize = 64; // the taps of a cubic neighbourhood
+    let count = |axis: usize| if taps[axis].is_some() { order + 1 } else { 1 };
+    let (cx, cy, cz) = (count(0), count(1), count(2));
+    let tx: Vec<Taps> = (0..out_shape[0]).map(|o| tap_of(&taps[0], o)).collect();
+    let ty: Vec<Taps> = (0..out_shape[1]).map(|o| tap_of(&taps[1], o)).collect();
+    let tz: Vec<Taps> = (0..out_shape[2]).map(|o| tap_of(&taps[2], o)).collect();
+    let mut output = vec![T::from_f64(0.0); out_shape.iter().product()];
+    output
+        .par_chunks_mut(out_shape[0] * out_shape[1])
+        .zip(tz.par_iter())
+        .for_each(|(plane, t2)| {
+            for (row, t1) in plane.chunks_mut(out_shape[0]).zip(&ty) {
+                for (o, t0) in row.iter_mut().zip(&tx) {
+                    let mut labels = [input[0]; MAX_LABELS];
+                    let mut weights = [0.0f64; MAX_LABELS];
+                    let mut seen = 0;
+                    for c in 0..cz {
+                        for b in 0..cy {
+                            let weight = t2.weight[c] * t1.weight[b];
+                            let base = shape[0] * (t1.index[b] + shape[1] * t2.index[c]);
+                            for a in 0..cx {
+                                let weight = weight * t0.weight[a];
+                                if weight == 0.0 {
+                                    continue;
+                                }
+                                let label = input[base + t0.index[a]];
+                                match labels[..seen].iter().position(|&l| l == label) {
+                                    Some(at) => weights[at] += weight,
+                                    None => {
+                                        labels[seen] = label;
+                                        weights[seen] = weight;
+                                        seen += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut best = 0;
+                    for i in 1..seen {
+                        if weights[i] > weights[best]
+                            || (weights[i] == weights[best]
+                                && labels[i].to_f64() < labels[best].to_f64())
+                        {
+                            best = i;
+                        }
+                    }
+                    *o = labels[best];
+                }
+            }
+        });
+    output
+}
+
+/// Resamples a volume to new voxel sizes on its own axes. Voxel 0 stays where it is and
+/// each axis gets `round(n * old / new)` voxels, the usual ITK recipe. Returns the
+/// voxels, the new shape and the new affine; the voxel type is kept, with integers
+/// rounded.
+///
+/// With `labels`, linear and cubic never blend values: each label is weighted by the
+/// interpolation kernel and the heaviest wins (cubic uses the B-spline kernel without
+/// the prefilter, which keeps every weight positive).
+///
+/// `image.data` may hold several volumes of `image.shape` one after another; each is
+/// resampled on its own.
+///
+/// Positions past the last voxel centre (up to half a voxel, when upsampling) take the
+/// value at the edge, where ITK would write its default pixel value.
+pub fn resample_spacing(
+    image: Image<'_>,
+    spacing: [f64; 3],
+    interpolation: Interpolation,
+    labels: bool,
+) -> Result<(VoxelData, [usize; 3], Affine)> {
+    supported(image.data.dtype())?;
+    let shape = image.shape;
+    let voxels: usize = shape.iter().product();
+    if voxels == 0 || image.data.len() % voxels != 0 {
+        return Err(unsupported("cannot resample: the image has no voxels"));
+    }
+    let old = crate::affine::voxel_sizes(image.affine);
+    let order = match interpolation {
+        Interpolation::Nearest => 0,
+        Interpolation::Linear => 1,
+        Interpolation::Cubic => 3,
+    };
+    let mut out_shape = shape;
+    let mut new_affine = *image.affine;
+    let mut taps: AxisTaps = [None, None, None];
+    for axis in 0..3 {
+        let step = spacing[axis] / old[axis];
+        if !(spacing[axis] > 0.0 && step.is_finite() && step > 0.0) {
+            return Err(unsupported(
+                "cannot resample: voxel sizes must be positive and finite",
+            ));
+        }
+        for row in new_affine.iter_mut().take(3) {
+            row[axis] *= step;
+        }
+        // The header keeps voxel sizes in single precision, so an unchanged one
+        // rarely compares equal.
+        if (step - 1.0).abs() < 1e-6 {
+            continue;
+        }
+        let cells = (shape[axis] as f64 / step).round().max(1.0);
+        if cells > f64::from(i16::MAX) {
+            return Err(unsupported(
+                "cannot resample: the new grid has an unusable size",
+            ));
+        }
+        out_shape[axis] = cells as usize;
+        let last = (shape[axis] - 1) as f64;
+        taps[axis] = Some(
+            (0..out_shape[axis])
+                .map(|o| {
+                    self::taps((o as f64 * step).min(last), shape[axis], order)
+                        .expect("the coordinate is inside")
+                })
+                .collect(),
+        );
+    }
+
+    // Measured: the single pass wins up to about three quarters of the input's size.
+    let out_voxels: usize = out_shape.iter().product();
+    let direct = out_voxels * 4 <= voxels * 3;
+    // A request that cannot be met must fail here: a failed allocation further on
+    // ends the process. shortcut: asks the allocator, which on Linux with unlimited
+    // overcommit agrees to anything; cap against physical memory if that matters.
+    let largest: usize = (0..3).map(|a| shape[a].max(out_shape[a])).product();
+    macro_rules! run {
+        ($($variant:ident: $real:ty),*) => {
+            match image.data {
+                $(VoxelData::$variant(v) => {
+                    // The result, and the two floating-point volumes a pass holds.
+                    let bytes = (v.len() / voxels)
+                        .checked_mul(out_voxels)
+                        .and_then(|n| n.checked_mul(std::mem::size_of_val(&v[0])))
+                        .zip(largest.checked_mul(2 * std::mem::size_of::<$real>()))
+                        .and_then(|(result, working)| result.checked_add(working));
+                    if bytes.is_none_or(|n| Vec::<u8>::new().try_reserve_exact(n).is_err()) {
+                        return Err(unsupported(
+                            "cannot resample: not enough memory for the new grid",
+                        ));
+                    }
+                    let one = |volume: &[_]| match (interpolation, labels) {
+                        (Interpolation::Nearest, _) => nearest(volume, shape, out_shape, &taps),
+                        (_, true) => vote(volume, shape, out_shape, &taps, order),
+                        (Interpolation::Linear, false) if direct => {
+                            linear_direct(volume, shape, out_shape, &taps)
+                        }
+                        (_, false) => {
+                            interpolate::<_, $real>(volume, shape, out_shape, &taps, order)
+                        }
+                    };
+                    // One volume, the usual case, is not copied again.
+                    VoxelData::$variant(if v.len() == voxels {
+                        one(v)
+                    } else {
+                        v.chunks(voxels).flat_map(one).collect()
+                    })
+                })*
+                _ => unreachable!("other voxel types are refused above"),
+            }
+        };
+    }
+    let data = run!(I8: f32, U8: f32, I16: f32, U16: f32, F32: f32, I32: f64, U32: f64, F64: f64);
+    Ok((data, out_shape, new_affine))
 }
 
 #[cfg(test)]
@@ -593,6 +1070,209 @@ mod tests {
         assert_eq!(
             out,
             VoxelData::I16(vec![9, 9, 9, 9, 5, 5, 5, 5, 5, 5, 5, 5])
+        );
+    }
+
+    fn ramp(shape: [usize; 3]) -> Vec<f64> {
+        let mut v = Vec::new();
+        for z in 0..shape[2] {
+            for y in 0..shape[1] {
+                for x in 0..shape[0] {
+                    v.push(2.0 * x as f64 - 3.0 * y as f64 + 0.5 * z as f64 + 7.0);
+                }
+            }
+        }
+        v
+    }
+
+    const MODES: [Interpolation; 3] = [
+        Interpolation::Nearest,
+        Interpolation::Linear,
+        Interpolation::Cubic,
+    ];
+
+    #[test]
+    fn the_same_spacing_changes_nothing() {
+        let data = VoxelData::I16((0..60).map(|i| (i * 37 % 101) as i16).collect());
+        let mut affine = IDENTITY;
+        (affine[0][0], affine[1][1], affine[2][2]) = (0.5, 0.75, 2.0);
+        let image = Image {
+            data: &data,
+            shape: [3, 4, 5],
+            affine: &affine,
+        };
+        for mode in MODES {
+            for labels in [false, true] {
+                let (out, shape, new_affine) =
+                    resample_spacing(image, [0.5, 0.75, 2.0], mode, labels).unwrap();
+                assert_eq!((out, shape, new_affine), (data.clone(), [3, 4, 5], affine));
+            }
+        }
+    }
+
+    #[test]
+    fn the_grid_keeps_its_axes_and_origin() {
+        // Oblique: x and y rotated in the plane, voxels of 1 x 2 x 3 mm.
+        let (c, s) = (0.8, 0.6);
+        let affine: Affine = [
+            [c, -2.0 * s, 0.0, 10.0],
+            [s, 2.0 * c, 0.0, -20.0],
+            [0.0, 0.0, 3.0, 30.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let data = VoxelData::F32(vec![1.0; 4 * 5 * 6]);
+        let image = Image {
+            data: &data,
+            shape: [4, 5, 6],
+            affine: &affine,
+        };
+        let (out, shape, new_affine) =
+            resample_spacing(image, [2.0, 1.0, 1.5], Interpolation::Linear, false).unwrap();
+        assert_eq!(shape, [2, 10, 12]);
+        assert_eq!(out, VoxelData::F32(vec![1.0; 2 * 10 * 12]));
+        let sizes = crate::affine::voxel_sizes(&new_affine);
+        for (size, wanted) in sizes.iter().zip([2.0, 1.0, 1.5]) {
+            assert!((size - wanted).abs() < 1e-12);
+        }
+        assert_eq!(column(&new_affine, 3), column(&affine, 3));
+        assert!((new_affine[0][0] - 2.0 * c).abs() < 1e-12);
+        assert!(resample_spacing(image, [0.0, 1.0, 1.0], Interpolation::Linear, false).is_err());
+        // A grid of 20000 x 25000 x 30000 voxels is an error, not a failed allocation.
+        for mode in MODES {
+            assert!(resample_spacing(image, [2e-4; 3], mode, false).is_err());
+        }
+    }
+
+    #[test]
+    fn linear_and_cubic_reproduce_a_ramp_and_the_samples() {
+        let shape = [6, 7, 8];
+        let data = VoxelData::F64(ramp(shape));
+        let image = Image {
+            data: &data,
+            shape,
+            affine: &IDENTITY,
+        };
+        for mode in [Interpolation::Linear, Interpolation::Cubic] {
+            // Half the spacing: even outputs sit on the samples, odd ones between.
+            let (out, out_shape, _) = resample_spacing(image, [0.5; 3], mode, false).unwrap();
+            assert_eq!(out_shape, [12, 14, 16]);
+            let VoxelData::F64(out) = out else { panic!() };
+            let at = |x: usize, y: usize, z: usize| out[x + 12 * (y + 14 * z)];
+            for (x, y, z) in [(0, 0, 0), (4, 6, 8), (10, 12, 14), (2, 12, 6)] {
+                let wanted =
+                    2.0 * (x / 2) as f64 - 3.0 * (y / 2) as f64 + 0.5 * (z / 2) as f64 + 7.0;
+                assert!((at(x, y, z) - wanted).abs() < 1e-9, "{mode:?}");
+            }
+            // Between samples linear follows the ramp exactly; cubic nearly, since
+            // the mirrored edges of so small a ramp are kinks it rings around.
+            let wanted = 2.0 * 2.5 - 3.0 * 3.5 + 0.5 * 2.5 + 7.0;
+            let tolerance = if mode == Interpolation::Linear {
+                1e-12
+            } else {
+                0.2
+            };
+            assert!((at(5, 7, 5) - wanted).abs() < tolerance, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn cubic_passes_through_uneven_samples() {
+        // Without the prefilter a cubic B-spline smooths; with it the samples survive.
+        let values: Vec<f32> = (0..5 * 6 * 9).map(|i| ((i * 7919) % 31) as f32).collect();
+        let data = VoxelData::F32(values.clone());
+        let image = Image {
+            data: &data,
+            shape: [5, 6, 9],
+            affine: &IDENTITY,
+        };
+        let (out, shape, _) =
+            resample_spacing(image, [1.0, 1.0, 0.5], Interpolation::Cubic, false).unwrap();
+        assert_eq!(shape, [5, 6, 18]);
+        let VoxelData::F32(out) = out else { panic!() };
+        for z in 0..9 {
+            for i in 0..30 {
+                assert!((out[i + 30 * 2 * z] - values[i + 30 * z]).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn labels_are_never_blended() {
+        let shape = [8, 8, 8];
+        let labels: Vec<u8> = (0..512)
+            .map(|i| [0u8, 3, 7, 200][(i / 5 + i / 64) % 4])
+            .collect();
+        let data = VoxelData::U8(labels);
+        let image = Image {
+            data: &data,
+            shape,
+            affine: &IDENTITY,
+        };
+        for mode in MODES {
+            for spacing in [[0.7; 3], [1.9, 0.6, 1.3]] {
+                let (out, _, _) = resample_spacing(image, spacing, mode, true).unwrap();
+                let VoxelData::U8(out) = out else { panic!() };
+                assert!(out.iter().all(|v| [0, 3, 7, 200].contains(v)), "{mode:?}");
+            }
+        }
+        // Halfway between a voxel of 3 and three of 7 along x, 7 has the weight.
+        let data = VoxelData::U8(vec![3, 7, 7, 7]);
+        let image = Image {
+            data: &data,
+            shape: [4, 1, 1],
+            affine: &IDENTITY,
+        };
+        let (out, shape, _) =
+            resample_spacing(image, [0.4, 1.0, 1.0], Interpolation::Linear, true).unwrap();
+        assert_eq!(shape, [10, 1, 1]);
+        assert_eq!(out, VoxelData::U8(vec![3, 3, 7, 7, 7, 7, 7, 7, 7, 7]));
+    }
+
+    #[test]
+    fn both_linear_paths_agree() {
+        let shape = [9, 8, 7];
+        let values: Vec<f64> = (0..504).map(|i| ((i * 7919) % 257) as f64).collect();
+        let out_shape = [4, 8, 5];
+        let taps: AxisTaps = std::array::from_fn(|axis| {
+            (out_shape[axis] != shape[axis]).then(|| {
+                let step = shape[axis] as f64 / out_shape[axis] as f64;
+                (0..out_shape[axis])
+                    .map(|o| self::taps(o as f64 * step, shape[axis], 1).unwrap())
+                    .collect()
+            })
+        });
+        let direct = linear_direct(&values, shape, out_shape, &taps);
+        let separable = interpolate::<f64, f64>(&values, shape, out_shape, &taps, 1);
+        assert_eq!(direct.len(), separable.len());
+        for (a, b) in direct.iter().zip(&separable) {
+            assert!((a - b).abs() < 1e-9);
+        }
+        // And the public entry point takes the single pass when it shrinks the image.
+        let data = VoxelData::F64(values);
+        let image = Image {
+            data: &data,
+            shape,
+            affine: &IDENTITY,
+        };
+        let (out, shape, _) =
+            resample_spacing(image, [2.25, 1.0, 1.4], Interpolation::Linear, false).unwrap();
+        assert_eq!((shape, out), (out_shape, VoxelData::F64(direct)));
+    }
+
+    #[test]
+    fn several_volumes_are_resampled_one_by_one() {
+        let data = VoxelData::I16([vec![1i16; 8], vec![5i16; 8]].concat());
+        let image = Image {
+            data: &data,
+            shape: [2, 2, 2],
+            affine: &IDENTITY,
+        };
+        let (out, shape, _) =
+            resample_spacing(image, [0.5; 3], Interpolation::Linear, false).unwrap();
+        assert_eq!(shape, [4, 4, 4]);
+        assert_eq!(
+            out,
+            VoxelData::I16([vec![1i16; 64], vec![5i16; 64]].concat())
         );
     }
 }

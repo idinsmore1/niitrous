@@ -7,7 +7,7 @@ import unicodedata
 
 import pytest
 
-import niitrous as nt
+import niitrous as nit
 from conftest import LEGACY
 
 SAMPLES = [
@@ -33,16 +33,16 @@ SAMPLES = [
 
 
 def test_keeps_periods():
-    assert nt.normalize_name("Body Ax 1.0") == "body_ax_1.0"
-    assert nt.normalize_name("Body Ax 1.0", legacy=True) == "body_ax_10"
+    assert nit.normalize_name("Body Ax 1.0") == "body_ax_1.0"
+    assert nit.normalize_name("Body Ax 1.0", legacy=True) == "body_ax_10"
 
 
 def test_never_a_hidden_file_or_path_component():
-    assert nt.normalize_name(".hidden") == "hidden"
-    assert nt.normalize_name("..") == ""
-    assert nt.normalize_name("../../etc/passwd") == "etcpasswd"
+    assert nit.normalize_name(".hidden") == "hidden"
+    assert nit.normalize_name("..") == ""
+    assert nit.normalize_name("../../etc/passwd") == "etcpasswd"
     for sample in SAMPLES:
-        name = nt.normalize_name(sample)
+        name = nit.normalize_name(sample)
         assert re.fullmatch(r"[a-z0-9_.-]*", name), name
         assert not name.startswith(".") and not name.endswith(".")
 
@@ -67,9 +67,9 @@ def remove_accents():
 
 @pytest.mark.parametrize("sample", SAMPLES)
 def test_legacy_mode_matches_dicom2nifti(remove_accents, sample):
-    assert nt.normalize_name(sample, legacy=True) == remove_accents(sample)
+    assert nit.normalize_name(sample, legacy=True) == remove_accents(sample)
 
 
 @pytest.mark.parametrize("sample", SAMPLES)
 def test_differs_from_dicom2nifti_only_by_periods(remove_accents, sample):
-    assert nt.normalize_name(sample).replace(".", "") == remove_accents(sample)
+    assert nit.normalize_name(sample).replace(".", "") == remove_accents(sample)

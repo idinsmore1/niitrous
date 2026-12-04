@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-import niitrous as nt
+import niitrous as nit
 
 
 def best(repeat: int, run: Callable[[], object]) -> float:
@@ -71,14 +71,14 @@ def main() -> int:
         ("gzip (one member)", "single.nii.gz", {"gzip_indexed": False}),
         ("gzip (indexed)", "indexed.nii.gz", {"gzip_indexed": True}),
     ]
-    if nt.HAS_ZSTD:
+    if nit.HAS_ZSTD:
         layouts.append(("zstd", "z.nii.zst", {}))
 
     header = f"{'layout':<20}{'step':<8}{'nibabel':>10}{'niitrous':>10}{'speedup':>9}{'MiB/s':>8}"
     with tempfile.TemporaryDirectory() as tmp:
         for label, name, options in layouts:
             path = Path(tmp) / name
-            image = nt.Image(data, affine)
+            image = nit.Image(data, affine)
             image.save(path, **options)
             out = Path(tmp) / f"out-{name}"
             reference = nibabel.Nifti1Image(data, affine)
@@ -88,7 +88,7 @@ def main() -> int:
                 return loaded.shape, loaded.affine
 
             def nt_header(path: Path = path) -> object:
-                loaded = nt.load(path)
+                loaded = nit.load(path)
                 return loaded.shape, loaded.affine
 
             steps: list[tuple[str, Callable[[], object], Callable[[], object]]] = [
@@ -96,17 +96,17 @@ def main() -> int:
                 (
                     "load",
                     lambda path=path: np.asarray(nibabel.load(path).dataobj),
-                    lambda path=path: nt.load(path).numpy(),
+                    lambda path=path: nit.load(path).numpy(),
                 ),
                 (
                     "fdata",
                     lambda path=path: nibabel.load(path).get_fdata(dtype=np.float32),
-                    lambda path=path: nt.load(path).get_fdata(dtype=np.float32),
+                    lambda path=path: nit.load(path).get_fdata(dtype=np.float32),
                 ),
                 (
                     "slice",
                     lambda path=path: nibabel.load(path).dataobj[index],
-                    lambda path=path: nt.load(path).dataobj[index],
+                    lambda path=path: nit.load(path).dataobj[index],
                 ),
                 (
                     "save",

@@ -2,18 +2,18 @@
 
 ::
 
-    import niitrous as nt
+    import niitrous as nit
 
-    img = nt.load("scan.nii.gz")              # reads the header immediately; loads voxels lazily
+    img = nit.load("scan.nii.gz")              # reads the header immediately; loads voxels lazily
     img.shape, img.affine, img.header["descrip"]
     data = img.numpy()                        # or img.get_fdata(), img.dataobj[...]
-    nt.Image(data * 2, img.affine).save("doubled.nii.gz")
+    nit.Image(data * 2, img.affine).save("doubled.nii.gz")
 
-    for series in nt.scan("study/"):          # inspect series without converting
+    for series in nit.scan("study/"):          # inspect series without converting
         print(series)
 
-    volume = nt.read("study/t1/")             # convert a single series in memory
-    report = nt.convert("study/", "out/")     # convert all series to NIfTI files
+    volume = nit.read("study/t1/")             # convert a single series in memory
+    report = nit.convert("study/", "out/")     # convert all series to NIfTI files
 
 Defaults are loaded from ``~/.config/niitrous/settings.json`` (see
 :mod:`niitrous.config`). Any setting can be overridden per call using keyword arguments.

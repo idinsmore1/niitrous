@@ -4,6 +4,7 @@
 //! package, so the same types serve Rust and Python.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use niitrous_io::affine::Affine;
 use niitrous_io::header::nifti::{XFORM_CODES, xform_code};
@@ -12,6 +13,7 @@ use niitrous_io::proxy::Slicer;
 use niitrous_io::{ArrayProxy, DType, Extension, Header, Image, VoxelData};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::sync::MutexExt;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyEllipsis, PyList, PySlice, PyTuple};
 
 use crate::array::{array_to_voxels, dtype_of, numpy_dtype, voxels_to_array};
@@ -592,6 +594,15 @@ impl PyArrayProxy {
 enum Voxels {
     Lazy(ArrayProxy),
     Array(Py<PyAny>),
+    /// The result of an operation, still in Rust: it becomes a numpy array the first
+    /// time Python asks for one, and until then is passed on without copying.
+    Rust(Arc<VoxelData>, Vec<usize>),
+}
+
+/// The voxels as Python sees them.
+enum View<'py> {
+    Lazy(ArrayProxy),
+    Array(Bound<'py, PyAny>),
 }
 
 /// A neuroimaging volume combining voxel data, a 4x4 affine transform, and a header.
@@ -602,7 +613,7 @@ enum Voxels {
 pub(crate) struct PyImage {
     header: Py<PyHeader>,
     affine: Py<PyAny>,
-    voxels: Voxels,
+    voxels: Mutex<Voxels>,
     extensions: Vec<Extension>,
     path: Option<PathBuf>,
 }
@@ -613,13 +624,10 @@ impl PyImage {
         image: Image,
         path: Option<PathBuf>,
     ) -> PyResult<Self> {
-        let voxels = match image.proxy() {
-            Some(proxy) => Voxels::Lazy(proxy.clone()),
-            None => {
-                let shape = image.shape().to_vec();
-                let data = image.read().map_err(|e| io_err(py, e))?;
-                Voxels::Array(voxels_to_array(py, data, &shape)?.unbind())
-            }
+        let voxels = match (image.proxy(), image.shared()) {
+            (Some(proxy), _) => Voxels::Lazy(proxy.clone()),
+            (None, Some(data)) => Voxels::Rust(data, image.shape().to_vec()),
+            (None, None) => unreachable!("an image is in its file or in memory"),
         };
         Ok(Self {
             affine: affine_to_py(py, &image.affine)?.unbind(),
@@ -629,35 +637,63 @@ impl PyImage {
                     inner: image.header,
                 },
             )?,
-            voxels,
+            voxels: Mutex::new(voxels),
             extensions: image.extensions,
             path,
         })
     }
 
-    /// The image as the Rust layer holds it. An array in memory is copied.
+    /// The voxel state. Waiting for it lets other Python threads run.
+    fn state(&self, py: Python<'_>) -> MutexGuard<'_, Voxels> {
+        self.voxels
+            .lock_py_attached(py)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The voxels for Python: voxels still held in Rust become a numpy array here,
+    /// moved if nothing else holds them, and stay one.
+    fn view<'py>(&self, py: Python<'py>) -> PyResult<View<'py>> {
+        let mut state = self.state(py);
+        if matches!(*state, Voxels::Rust(..)) {
+            let taken = std::mem::replace(&mut *state, Voxels::Array(py.None()));
+            let Voxels::Rust(data, shape) = taken else {
+                unreachable!("checked above")
+            };
+            let data = Arc::try_unwrap(data).unwrap_or_else(|d| (*d).clone());
+            *state = Voxels::Array(voxels_to_array(py, data, &shape)?.unbind());
+        }
+        Ok(match &*state {
+            Voxels::Lazy(proxy) => View::Lazy(proxy.clone()),
+            Voxels::Array(array) => View::Array(array.bind(py).clone()),
+            Voxels::Rust(..) => unreachable!("turned into an array above"),
+        })
+    }
+
+    /// The image as the Rust layer holds it. A numpy array is copied; voxels held in
+    /// Rust are shared.
     pub(crate) fn to_image(&self, py: Python<'_>) -> PyResult<Image> {
         let header = self.header.borrow(py).inner.clone();
         let affine = affine_from_py(self.affine.bind(py))?;
-        match &self.voxels {
-            Voxels::Lazy(proxy) => Ok(Image::lazy(
-                header,
-                affine,
-                proxy.clone(),
-                self.extensions.clone(),
-            )),
+        let extensions = self.extensions.clone();
+        match &*self.state(py) {
+            Voxels::Lazy(proxy) => Ok(Image::lazy(header, affine, proxy.clone(), extensions)),
             Voxels::Array(array) => {
                 let (data, shape) = array_to_voxels(py, array.bind(py))?;
-                Image::from_parts(header, affine, data, &shape, self.extensions.clone())
+                Image::from_parts(header, affine, data, &shape, extensions)
+                    .map_err(|e| io_err(py, e))
+            }
+            Voxels::Rust(data, shape) => {
+                Image::from_shared(header, affine, Arc::clone(data), shape, extensions)
                     .map_err(|e| io_err(py, e))
             }
         }
     }
 
     fn shape_vec(&self, py: Python<'_>) -> PyResult<Vec<usize>> {
-        match &self.voxels {
+        match &*self.state(py) {
             Voxels::Lazy(proxy) => Ok(proxy.shape().to_vec()),
             Voxels::Array(array) => array.bind(py).getattr("shape")?.extract(),
+            Voxels::Rust(_, shape) => Ok(shape.clone()),
         }
     }
 }
@@ -706,7 +742,7 @@ impl PyImage {
         Ok(Self {
             header: Py::new(py, header)?,
             affine: affine_to_py(py, &affine)?.unbind(),
-            voxels: Voxels::Array(array.unbind()),
+            voxels: Mutex::new(Voxels::Array(array.unbind())),
             extensions: Vec::new(),
             path: None,
         })
@@ -725,9 +761,10 @@ impl PyImage {
     /// Element type of the voxels as stored: on disk for an image still in its file.
     #[getter]
     fn dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        match &self.voxels {
+        match &*self.state(py) {
             Voxels::Lazy(proxy) => numpy_dtype(py, proxy.dtype()),
             Voxels::Array(array) => array.bind(py).getattr("dtype"),
+            Voxels::Rust(data, _) => numpy_dtype(py, data.dtype()),
         }
     }
 
@@ -758,15 +795,9 @@ impl PyImage {
     /// Voxel data: an `ArrayProxy` if still lazy on disk, or the in-memory NumPy array.
     #[getter]
     fn dataobj<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        Ok(match &self.voxels {
-            Voxels::Lazy(proxy) => Bound::new(
-                py,
-                PyArrayProxy {
-                    inner: proxy.clone(),
-                },
-            )?
-            .into_any(),
-            Voxels::Array(array) => array.bind(py).clone(),
+        Ok(match self.view(py)? {
+            View::Lazy(inner) => Bound::new(py, PyArrayProxy { inner })?.into_any(),
+            View::Array(array) => array,
         })
     }
 
@@ -774,14 +805,14 @@ impl PyImage {
     fn set_dataobj(&mut self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<()> {
         let array = py.import("numpy")?.call_method1("asarray", (data,))?;
         dtype_of(&array.getattr("dtype")?)?;
-        self.voxels = Voxels::Array(array.unbind());
+        *self.state(py) = Voxels::Array(array.unbind());
         Ok(())
     }
 
     /// Whether the voxels are in memory rather than in the file.
     #[getter]
-    fn in_memory(&self) -> bool {
-        matches!(self.voxels, Voxels::Array(_))
+    fn in_memory(&self, py: Python<'_>) -> bool {
+        !matches!(*self.state(py), Voxels::Lazy(_))
     }
 
     /// The file the image was loaded from.
@@ -823,11 +854,11 @@ impl PyImage {
         scaled: bool,
         threads: Option<usize>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        match &self.voxels {
-            Voxels::Lazy(proxy) => read_proxy(py, proxy, dtype, scaled, threads.unwrap_or(0)),
-            Voxels::Array(array) => match wanted_dtype(py, dtype)? {
+        match self.view(py)? {
+            View::Lazy(proxy) => read_proxy(py, &proxy, dtype, scaled, threads.unwrap_or(0)),
+            View::Array(array) => match wanted_dtype(py, dtype)? {
                 Some(dtype) => py.import("numpy")?.call_method1("asarray", (array, dtype)),
-                None => Ok(array.bind(py).clone()),
+                None => Ok(array),
             },
         }
     }
@@ -851,17 +882,7 @@ impl PyImage {
                 "get_fdata() requires a floating-point dtype, got {dtype}"
             )));
         }
-        let complex = match &self.voxels {
-            Voxels::Lazy(proxy) => proxy.dtype().is_complex(),
-            Voxels::Array(array) => {
-                array
-                    .bind(py)
-                    .getattr("dtype")?
-                    .getattr("kind")?
-                    .extract::<String>()?
-                    == "c"
-            }
-        };
+        let complex = self.dtype(py)?.getattr("kind")?.extract::<String>()? == "c";
         // Complex data stays complex, at the precision asked for.
         let dtype = if complex && kind == "f" {
             let size: usize = dtype.getattr("itemsize")?.extract()?;
@@ -878,9 +899,9 @@ impl PyImage {
     /// Reads the voxels into memory, scaled, so later access does not touch the file.
     #[pyo3(signature = (*, threads=None))]
     fn load_data(&mut self, py: Python<'_>, threads: Option<usize>) -> PyResult<()> {
-        if let Voxels::Lazy(proxy) = &self.voxels {
-            self.voxels =
-                Voxels::Array(read_proxy(py, proxy, None, true, threads.unwrap_or(0))?.unbind());
+        if let View::Lazy(proxy) = self.view(py)? {
+            let array = read_proxy(py, &proxy, None, true, threads.unwrap_or(0))?;
+            *self.state(py) = Voxels::Array(array.unbind());
         }
         Ok(())
     }
@@ -950,6 +971,34 @@ impl PyImage {
         Self::from_image(py, image, None)
     }
 
+    /// Return a copy resampled to new voxel sizes in mm (one number, or one per
+    /// spatial axis), on the same axes and with voxel 0 where it was.
+    /// `interpolation` is `"nearest"`, `"linear"` or `"cubic"` (B-spline). With
+    /// `is_label=True` the values are labels: linear and cubic then pick, per voxel,
+    /// the label with the most interpolation weight instead of blending values.
+    #[pyo3(signature = (spacing, interpolation="linear", *, is_label=false))]
+    fn resample(
+        &self,
+        py: Python<'_>,
+        spacing: &Bound<'_, PyAny>,
+        interpolation: &str,
+        is_label: bool,
+    ) -> PyResult<Self> {
+        let spacing = match spacing.extract::<f64>() {
+            Ok(one) => [one; 3],
+            Err(_) => spacing
+                .extract::<[f64; 3]>()
+                .map_err(|_| PyValueError::new_err("spacing must be a number or three numbers"))?,
+        };
+        let interpolation: niitrous_io::Interpolation =
+            interpolation.parse().map_err(|e| io_err(py, e))?;
+        let image = self.to_image(py)?;
+        let image = py
+            .detach(|| image.resample(spacing, interpolation, is_label))
+            .map_err(|e| io_err(py, e))?;
+        Self::from_image(py, image, None)
+    }
+
     /// Return a copy reoriented as close to RAS+ as axis flips and permutations allow.
     /// If `enforce_diag=True`, raises an error if the resulting affine still has
     /// off-diagonal rotation.
@@ -972,7 +1021,7 @@ impl PyImage {
             "Image(shape={:?}, dtype={dtype}, format={}, {})",
             self.shape_vec(py)?,
             self.header.borrow(py).inner.format(),
-            if self.in_memory() {
+            if self.in_memory(py) {
                 "in memory"
             } else {
                 "on disk"

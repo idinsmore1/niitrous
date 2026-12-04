@@ -248,6 +248,7 @@ bench = [
     { name = "dicom2nifti" },
     { name = "nibabel", version = "5.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "nibabel", version = "5.5.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "simpleitk" },
 ]
 dev = [
     { name = "backports-zstd", marker = "python_full_version >= '3.11' and python_full_version < '3.14'" },
@@ -256,6 +257,7 @@ dev = [
     { name = "nibabel", version = "5.5.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pydicom" },
     { name = "pytest" },
+    { name = "simpleitk" },
 ]
 
 [package.metadata]
@@ -269,6 +271,7 @@ provides-extras = ["nibabel"]
 bench = [
     { name = "dicom2nifti", specifier = ">=2.6" },
     { name = "nibabel" },
+    { name = "simpleitk", specifier = ">=2.3" },
 ]
 dev = [
     { name = "backports-zstd", marker = "python_full_version >= '3.11' and python_full_version < '3.14'" },
@@ -276,6 +279,7 @@ dev = [
     { name = "nibabel" },
     { name = "pydicom", specifier = ">=3" },
     { name = "pytest", specifier = ">=8" },
+    { name = "simpleitk", specifier = ">=2.3" },
 ]
 
 [[package]]
@@ -793,6 +797,32 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/cf/d9/135be205d9de8783193aff9cc3bf483a03a38e4b29432c954e8cb66ac14e/scipy-1.18.1-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:179ce34a8d0fe273d8883ba59e17e052247d08973dfcb743ca52bb1cce2d60b0", size = 37521946, upload-time = "2026-08-21T23:28:35.245Z" },
     { url = "https://files.pythonhosted.org/packages/5c/a2/5b7d5270621ab7cfa3f7766067bf95dc360b5efb6394694e8143b4156e2b/scipy-1.18.1-cp315-cp315t-win_amd64.whl", hash = "sha256:5632e3ae3d09197c446310cd5187de63e28448ce22f0f67b2b93d97503c0c230", size = 37408295, upload-time = "2026-08-21T23:28:40.724Z" },
     { url = "https://files.pythonhosted.org/packages/63/ad/741c19fcb66755ff953daf9243af8480e4bf3d7fbe57583c178c7d2b6b51/scipy-1.18.1-cp315-cp315t-win_arm64.whl", hash = "sha256:eda632a7981f69730d6281f451db9c1c370993a2c0d7ddb43e2a809a2862b83a", size = 25319710, upload-time = "2026-08-21T23:28:45.713Z" },
+]
+
+[[package]]
+name = "simpleitk"
+version = "2.5.8"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6a/dc/c51944d35e303b47fd5f13e4b799c5d33503888ab4d2262c94489b2fed1e/simpleitk-2.5.8-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:4213af09932289078a45f466853695994f5e4691666909f298cbd85a22466900", size = 42645184, upload-time = "2026-11-19T01:16:41.697Z" },
+    { url = "https://files.pythonhosted.org/packages/92/19/2ffe89fefbcd0a37bcf08de0af191306e2fbcfda1e4dc25d2fac3af2fdd1/simpleitk-2.5.8-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:4b93b3559b10b3ea6489e2f778b2ac3752e46caf828bc060123217a1eccfd3e8", size = 38224166, upload-time = "2026-11-19T01:16:45.433Z" },
+    { url = "https://files.pythonhosted.org/packages/26/0d/0c3c1b9938bff64b2825e6ce71fa089480b3a9791aa627db86f2d517b1ce/simpleitk-2.5.8-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:8b18724d3c20c6aca60ac95b8a5f11d3e810c541d2cd1bbe046a264330a553bd", size = 48058937, upload-time = "2026-11-19T01:16:49.908Z" },
+    { url = "https://files.pythonhosted.org/packages/77/0d/dd4e74dc67714bb641ebe8b00311b706fce8f29c4f0bac1875ddd4bb153b/simpleitk-2.5.8-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b62510adcb274f51a65d0ca174aa95cf7534a85686682eac803890cce880e6e2", size = 52845702, upload-time = "2026-11-19T01:16:54.412Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/8c/da88dcffe93e2667d29efc178bf77f3d62c95a136b566705841aedf55bf9/simpleitk-2.5.8-cp310-cp310-win_amd64.whl", hash = "sha256:5c519b3196a89a754755cb21ac5d38f47b4adbdb8537a399e3513508cb262ce4", size = 18850376, upload-time = "2026-11-19T01:16:57.603Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/57/5364988d43d3a15117cb47f06e4375911558656cfc08e64c09a6de68d586/simpleitk-2.5.8-cp311-abi3-macosx_10_9_x86_64.whl", hash = "sha256:73d6dc23a1489d9eba383849dc6dfa7685162ca6f63cb48fb5f76485ddbd8ca1", size = 42670029, upload-time = "2026-11-19T01:17:01.594Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/d8/ad4904627a37bf1c49713cc9ec137b242448b80463385f739b248f859698/simpleitk-2.5.8-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:87d3f09c4da6fd0cd99609a2a00844d8d2b57b3c1514adb6c1a0300bfb0fa744", size = 38245501, upload-time = "2026-11-19T01:17:06.68Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/b0/7dbece88a2a633941f6b29ce6885c7fa176ba5ea4e7e8d5e3eb9c7f970c9/simpleitk-2.5.8-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:4e04eaa8d910d9f2374767635c3571f3b0f9732c413110fffa81efc5f9d738a5", size = 48034182, upload-time = "2026-11-19T01:17:12.739Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/be/66bb6a0119e86327e784fec32f586996760342d8cc53c3e5d143a8c34325/simpleitk-2.5.8-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:4c6e27e172daf8c4075b62c01c1b25e0fc69ef35a3453f23db031ab321a20cef", size = 52784762, upload-time = "2026-11-19T01:17:24.285Z" },
+    { url = "https://files.pythonhosted.org/packages/04/99/146fa0a4ef8f182ac2968255c45b3d22e735a224a88314f583d8f6e9181b/simpleitk-2.5.8-cp311-abi3-win_amd64.whl", hash = "sha256:7b439436a05e16c032812e11bad31215cd84fc7957ad20ad66f056f069683c9f", size = 18898765, upload-time = "2026-11-19T01:17:27.823Z" },
+    { url = "https://files.pythonhosted.org/packages/df/a9/88870226686c0bbe6f36dc07c7dd17669335b6a5cb39f6e12407bd0facae/simpleitk-2.5.8-cp314-cp314t-macosx_10_9_x86_64.whl", hash = "sha256:636e9a2077b308322ceef850e6d808f0a24a32af4f4aef98e2fde8867f3a2433", size = 42699811, upload-time = "2026-11-19T01:17:32.15Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/ea/51ab168bb8f490feb98dab36e563683551b7c9a6e62f24a1852b1be52a8d/simpleitk-2.5.8-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:7849a6744c5d868a47dde05219ab66966987ebc52af615bca372c083d2f90567", size = 38239918, upload-time = "2026-11-19T01:17:36.044Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/3f/2f86355680f632ee8dfdca674005ef3ae004f003155eb81c7d4b0687de7d/simpleitk-2.5.8-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:77cc3b178b9a4c8ef4d880d6193fd2780907bcb79f617f9d511c699811b1ae3b", size = 47938062, upload-time = "2026-11-19T01:17:40.056Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/e0/7387a3583788769a6722183e50f91b711855a32c9d455bdada36535b1fb4/simpleitk-2.5.8-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:a5da180e72497140699042cacd5585f08007952f46c653f562d7943dfd9b21eb", size = 52609201, upload-time = "2026-11-19T01:17:44.244Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/e5/fa2f54c18ffff57e56ffdaae9292be139332b3968fcd8d4eae328f056951/simpleitk-2.5.8-cp314-cp314t-win_amd64.whl", hash = "sha256:06038f02d89fdd0c0668dacacae27b7e1de3623d570bfacd8e941bc63929dd2d", size = 19498810, upload-time = "2026-11-19T01:17:47.526Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/6a/22304e57c0ab1fd89fb411d297c89198f7f61bb9f8377255fc0c68c3c88b/simpleitk-2.5.8-cp315-cp315t-macosx_10_9_x86_64.whl", hash = "sha256:eb1775b6a8da680fd395307d48e91b762a0c94c165a4893ef32021f894b65bd3", size = 42698078, upload-time = "2026-11-19T01:17:54.876Z" },
+    { url = "https://files.pythonhosted.org/packages/db/c9/0a8083721bcc18276bcd52f7fd93033f9acedda9318136f83fb9a70801a9/simpleitk-2.5.8-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:63d0dfeac3ed392542ab1156e91e651d02a0d33ccbdd521bf9536e3e3d62547b", size = 38239063, upload-time = "2026-11-19T01:17:59.281Z" },
+    { url = "https://files.pythonhosted.org/packages/50/15/817320913110ab30b19cedd473a77cea5075fb7395de330773323739abd9/simpleitk-2.5.8-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:758aebcfeec8f1cc0e9bda2266f0f5b5bbf3a1eacbcc66e2cbe16c2a28bf8005", size = 47947725, upload-time = "2026-11-19T01:18:04.2Z" },
+    { url = "https://files.pythonhosted.org/packages/86/91/6b201df83ed5941bd604355b1fb27f58a4432542678d892971da9ed0c830/simpleitk-2.5.8-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:436a555a83bc37f7cf5a8544b9ad940ec161086e972902b460ea602bbc14b95c", size = 52655706, upload-time = "2026-11-19T01:18:09.375Z" },
 ]
 
 [[package]]

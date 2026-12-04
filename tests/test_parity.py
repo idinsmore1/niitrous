@@ -13,13 +13,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-import niitrous as nt
+import niitrous as nit
 from conftest import LEGACY_DATA, parity_cases
 
 
-def read(*args, **kwargs) -> nt.Volume:
-    """``nt.read`` with dicom2nifti's element types, which these tests compare against."""
-    return nt.read(*args, narrow_dtype=False, **kwargs)
+def read(*args, **kwargs) -> nit.Volume:
+    """``nit.read`` with dicom2nifti's element types, which these tests compare against."""
+    return nit.read(*args, narrow_dtype=False, **kwargs)
 
 nibabel = pytest.importorskip("nibabel")
 
@@ -54,7 +54,7 @@ CASES = list(_params())
 pytestmark = pytest.mark.skipif(not CASES, reason="legacy/dicom2nifti checkout not present")
 
 
-def _assert_same(volume: nt.Volume, image) -> None:
+def _assert_same(volume: nit.Volume, image) -> None:
     expected = np.asanyarray(image.dataobj)
     if expected.ndim == 4 and expected.shape[3] == 1 and volume.data.ndim == 3:
         # dicom2nifti keeps a time axis of length one for enhanced Philips files.
@@ -65,7 +65,7 @@ def _assert_same(volume: nt.Volume, image) -> None:
     assert np.allclose(volume.affine, image.affine, atol=1e-4)
 
 
-def _assert_same_diffusion(volume: nt.Volume, bvals, bvecs) -> None:
+def _assert_same_diffusion(volume: nit.Volume, bvals, bvecs) -> None:
     """``bvals`` and ``bvecs`` (shape ``(n, 3)``) are the reference; None if there is none."""
     if bvals is None:
         assert volume.bvals is None and volume.bvecs is None
@@ -138,11 +138,11 @@ def test_live_dicom2nifti(name, dicom_dir, truth, reorient, tmp_path):
     ],
 )
 def test_validation_failures(name, code, off):
-    with pytest.raises(nt.ValidationError) as raised:
+    with pytest.raises(nit.ValidationError) as raised:
         read(LEGACY_DATA / name, **dict.fromkeys(off, False))
     assert raised.value.code == code
     # Each check has a switch, and the error names it.
-    assert raised.value.setting in nt.Settings.fields()
+    assert raised.value.setting in nit.Settings.fields()
 
 
 def test_gantry_tilt_converts_when_allowed():
@@ -151,7 +151,7 @@ def test_gantry_tilt_converts_when_allowed():
 
 
 def test_not_a_volume():
-    with pytest.raises(nt.NiitrousError) as raised:
+    with pytest.raises(nit.NiitrousError) as raised:
         read(LEGACY_DATA / "failing/notavolume/001", validate_orthogonal=False)
     assert raised.value.code == "NOT_A_VOLUME"
 
@@ -162,7 +162,7 @@ def test_diffusion_files(name, tmp_path):
     truth_bval = np.loadtxt(f"{dicom_dir}_ground_truth.bval")
     truth_bvec = np.loadtxt(f"{dicom_dir}_ground_truth.bvec")
 
-    [result] = nt.convert(dicom_dir, tmp_path / "out")
+    [result] = nit.convert(dicom_dir, tmp_path / "out")
     assert result.ok
     assert result.bval_path == result.path.with_name(result.path.name.replace(".nii.gz", ".bval"))
     assert result.bvec_path == result.path.with_name(result.path.name.replace(".nii.gz", ".bvec"))
@@ -177,7 +177,7 @@ def test_diffusion_files(name, tmp_path):
 
 
 def test_series_without_diffusion_write_no_bval(tmp_path):
-    [result] = nt.convert(LEGACY_DATA / "siemens/fmri/001", tmp_path / "out")
+    [result] = nit.convert(LEGACY_DATA / "siemens/fmri/001", tmp_path / "out")
     assert result.ok and result.bval_path is None and result.bvec_path is None
     assert sorted(p.suffix for p in (tmp_path / "out").iterdir()) == [".gz", ".json"]
 
@@ -189,7 +189,7 @@ RESAMPLED = {
 }
 
 
-def _assert_resampled_like(volume: nt.Volume, image, padding: float, atol: float = 1e-6) -> None:
+def _assert_resampled_like(volume: nit.Volume, image, padding: float, atol: float = 1e-6) -> None:
     """Check that grid and values match the reference, allowing differences on the outer
     faces where dicom2nifti inconsistently pads due to floating-point rounding while
     niitrous keeps the voxels."""
@@ -257,7 +257,7 @@ def test_resampling_ground_truth():
 
 def test_resampling_needs_the_checks_off():
     # With the checks on, the tilt is reported, not silently resampled away.
-    with pytest.raises(nt.ValidationError) as raised:
+    with pytest.raises(nit.ValidationError) as raised:
         read(LEGACY_DATA / "failing/gantrytilting/001", resample=True)
     assert raised.value.code == "NON_CUBICAL_IMAGE/GANTRY_TILT"
 

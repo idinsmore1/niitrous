@@ -8,6 +8,7 @@ description = "Fast DICOM to NIfTI conversion, written in Rust"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+authors = [{ name = "niitrous contributors" }]
 dependencies = ["numpy"]
 dynamic = ["version"]
 keywords = ["dicom", "nifti", "medical imaging"]
@@ -17,6 +18,10 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
 ]
+
+[project.urls]
+Repository = "https://github.com/idinsmore1/niitrous"
+Issues = "https://github.com/idinsmore1/niitrous/issues"
 
 [project.optional-dependencies]
 nibabel = ["nibabel"]
@@ -32,10 +37,13 @@ dev = [
     "pytest>=8",
     "nibabel",
     "pydicom>=3",
+    # Reference for tests/test_resample.py; never a runtime dependency.
+    "SimpleITK>=2.3",
     "backports.zstd; python_version >= \"3.11\" and python_version < \"3.14\"",
 ]
-# Reference implementation, for bench/bench_vs_legacy.py: `uv sync --group bench`
-bench = ["dicom2nifti>=2.6", "nibabel"]
+# Reference implementations, for bench/bench_vs_legacy.py and bench/bench_resample.py:
+# `uv sync --group bench`
+bench = ["dicom2nifti>=2.6", "nibabel", "SimpleITK>=2.3"]
 
 [tool.maturin]
 manifest-path = "crates/niitrous-py/Cargo.toml"

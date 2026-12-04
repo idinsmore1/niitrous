@@ -19,21 +19,21 @@ Fast DICOM-to-NIfTI conversion and neuroimaging file I/O in Rust. Rewrites
 ## Python API
 
 ```python
-import niitrous as nt
+import niitrous as nit
 
-for series in nt.scan("study/"):            # list series (reads headers only)
+for series in nit.scan("study/"):            # list series (reads headers only)
     print(series.number, series.description_normalized, series.vendor, series.n_files)
 
-volume = nt.read("study/t1/")               # load one series into memory
+volume = nit.read("study/t1/")               # load one series into memory
 volume.data, volume.affine, volume.meta     # numpy array, 4x4 affine, all DICOM headers
 volume.save("t1.nii.gz")                    # NIfTI plus t1.json sidecar
 volume.bvals, volume.bvecs                  # diffusion series only (otherwise None)
 
-report = nt.convert("study/", "out/", orientation="LAS", strict=False)
+report = nit.convert("study/", "out/", orientation="LAS", strict=False)
 for result in report.failed:
     print(result.series.uid, result.error)
 
-nt.convert("study/t1/", "sub-01_T1w.nii.gz")    # convert one series to an exact filename
+nit.convert("study/t1/", "sub-01_T1w.nii.gz")    # convert one series to an exact filename
 ```
 
 - `src` can be a directory, a file, or a list of either. Input files are read in place.
@@ -42,7 +42,7 @@ nt.convert("study/t1/", "sub-01_T1w.nii.gz")    # convert one series to an exact
   its extension determines compression, and any sidecar or `.bval` / `.bvec` files are
   written alongside it with the same stem.
 - Any setting can be passed to a call as a keyword argument, or applied to a block with
-  `with nt.settings.override(...)`. There is no global state to toggle.
+  `with nit.settings.override(...)`. There is no global state to toggle.
 - `convert` never swallows errors: every series returns a result with `.ok`, `.path`,
   and `.error`. Errors include the legacy dicom2nifti code (`.code`) and the setting
   that disables the check (`.setting`).
@@ -54,9 +54,9 @@ nt.convert("study/t1/", "sub-01_T1w.nii.gz")    # convert one series to an exact
 ## Images
 
 ```python
-import niitrous as nt
+import niitrous as nit
 
-img = nt.load("scan.nii.gz")                # reads header only; voxels load on demand
+img = nit.load("scan.nii.gz")                # reads header only; voxels load on demand
 img.shape, img.dtype, img.affine, img.zooms, img.axcodes
 img.header["descrip"], img.header.zooms, img.header.get_qform()
 
@@ -67,7 +67,9 @@ img.get_fdata(dtype="float32")              # float32 array, converted in a sing
 
 ras = img.reorient("RAS")                   # or img.as_closest_canonical()
 ras.save("ras.nii.gz")
-nt.Image(array, affine).save("new.nii.gz", dtype="int16")   # automatically scaled to fit int16, matching nibabel
+iso = img.resample(1.0, "cubic")            # 1 mm voxels; "nearest", "linear" (default) or "cubic"
+seg = mask.resample((1, 1, 2.5), "linear", is_label=True)   # labels are never blended
+nit.Image(array, affine).save("new.nii.gz", dtype="int16")   # automatically scaled to fit int16, matching nibabel
 img.save("copy.mgz")                        # format inferred from the file extension
 ```
 
@@ -84,30 +86,61 @@ is detected from file contents, not the extension.
   indexing it with integers, slices, or `...` reads only the required bytes from
   uncompressed files and niitrous-written gzip files. Other compressed files are
   decompressed only up to the last byte needed.
+- **Results stay in Rust.** The image `reorient()` or `resample()` returns keeps its
+  voxels in Rust and passes them to the next operation or to `save()` without copying.
+  They become a NumPy array the first time you ask (`.numpy()`, `.dataobj`,
+  `.get_fdata()`), and the image keeps that array from then on. An image built from
+  your own array is copied once per operation.
 - **No forced float64.** Unscaled data stays in its on-disk dtype. Scaling,
   byte-swapping, and float conversion happen in a single parallel pass.
 - **Saving.** Loaded files are saved as-is, preserving their original dtype and scaling.
   New arrays are written in their current dtype unless you pass `dtype=`, which computes
   slope and intercept the same way nibabel does (except whole-number floats that fit are
   stored unscaled). Cross-format saves convert headers automatically:
-  `nt.load("a.nii").save("a.mgz")`.
-- **Headers.** Create headers with `nt.Header("nifti1" | "nifti2" | "analyze" | "spm99" | "spm2" | "mgh")`,
+  `nit.load("a.nii").save("a.mgz")`.
+- **Headers.** Create headers with `nit.Header("nifti1" | "nifti2" | "analyze" | "spm99" | "spm2" | "mgh")`,
   access fields by standard names, serialize with `header.to_bytes()`, or convert
   formats with `header.convert(format)`. Unknown header bytes are preserved on
   round-trip.
 - **Orientation.** `niitrous.orient` has nibabel's `io_orientation`, `aff2axcodes`,
   `axcodes2ornt`, `ornt_transform`, `apply_orientation`, and `inv_ornt_aff`.
-- **Functions.** `nt.squeeze`, `nt.concat`, `nt.four_to_three`.
+- **Functions.** `nit.squeeze`, `nit.concat`, `nit.four_to_three`.
 - **Threads.** Reading, decompressing and writing use one thread per core.
   `img.numpy(threads=4)`, `img.get_fdata(threads=4)` and `img.save(path, threads=4)`
-  limit one call; `nt.set_threads(4)` limits every call that does not say, DICOM
-  conversion included (`nt.set_threads(0)` undoes it, `nt.get_threads()` reports it).
+  limit one call; `nit.set_threads(4)` limits every call that does not say, DICOM
+  conversion included (`nit.set_threads(0)` undoes it, `nit.get_threads()` reports it).
 - A converted DICOM series becomes an image with `volume.to_image()`.
 
 niitrous has its own API rather than being a drop-in replacement for nibabel, though we
 kept matching names where it made sense. The same functionality is available in Rust via
 the `niitrous-io` crate: `Image::load`, `ArrayProxy::read_slice`, `orient`, `funcs`.
 Thread limits are `WriteOptions::threads`, `pool::set_threads` and `pool::install`.
+
+### Resampling
+
+`Image.resample(spacing, interpolation="linear", is_label=False)` resamples to new voxel
+sizes in mm (one number, or one per axis), in Rust on all cores. It follows ITK's
+`ResampleImageFilter` and is checked against SimpleITK.
+
+- **Grid:** the axes and the position of voxel 0 are kept; each axis gets
+  `round(n * old / new)` voxels. Axes whose size does not change are left alone, and the
+  volumes of a 4D image are resampled one by one.
+- **Interpolation:** `"nearest"`, `"linear"`, or `"cubic"`, an interpolating cubic
+  B-spline like `sitkBSpline`. The voxel type is kept; integers are rounded and kept in
+  range (ITK truncates).
+- **Labels:** with `is_label=True`, linear and cubic weight each label by the
+  interpolation kernel and keep the heaviest, so boundaries are smooth and no new value
+  appears. Linear gives what `sitkLabelLinear` gives; cubic uses the wider B-spline
+  kernel and lands close to `sitkLabelGaussian`. On an exact tie the lower label wins.
+- **Scaled files:** a file that stores integers with a scaling (most CT) reads as
+  float64, and so does its resampled image. Pass `save(path, dtype=img.dtype)` to write
+  the original type again; `niitrous resample` does this itself.
+- **Limits:** honours `nit.set_threads`. A grid too large for memory is an error.
+- **Edges:** when upsampling, positions up to half a voxel past the last voxel centre
+  take the edge value, where ITK writes zeros.
+
+Color, complex and 64-bit integer images are refused. Resampling onto another image's
+grid, and smoothing before downsampling, are not included.
 
 ## Settings
 
@@ -166,7 +199,7 @@ highest): built-in defaults, config file, `settings.override(...)`, and call arg
 | `sidecar_deidentify`   | `false`     | Strip common patient identifiers                               |
 | `reference_dicom`      | `false`     | Write a header-only reference `.dcm` (no pixel data, new SOP Instance UID) next to each NIfTI. `sidecar_deidentify` drops the same direct identifiers as in the sidecar; dates, UIDs and private elements remain |
 | `on_error`             | `"skip"`    | `"skip"` failed series or `"raise"` immediately                |
-| `threads`              | `0`         | Worker threads (`0` = `nt.set_threads`, else one per CPU core) |
+| `threads`              | `0`         | Worker threads (`0` = `nit.set_threads`, else one per CPU core) |
 | `log_level`            | `"warning"` | `off`, `error`, `warning`, `info`, or `debug`                  |
 
 Naming placeholders: `series_number`, `series_description_normalized`,
@@ -177,7 +210,7 @@ Naming placeholders: `series_number`, `series_description_normalized`,
 `series_description_normalized` converts spaces to underscores, strips accents,
 lowercases text, and removes punctuation—matching dicom2nifti, except periods are
 preserved (`Body Ax 1.0` becomes `body_ax_1.0` instead of `body_ax_10`). It is also
-available as `nt.normalize_name()`.
+available as `nit.normalize_name()`.
 
 ### Sidecar
 
@@ -213,6 +246,14 @@ niitrous convert study/t1/ sub-01_T1w.nii.gz
 ```bash
 niitrous info scan.nii.gz --header
 ```
+
+```bash
+niitrous resample t1.nii.gz t1_iso.nii.gz --spacing 1 --interpolation cubic
+niitrous resample seg.nii.gz seg_iso.nii.gz --spacing 1,1,2.5 --label
+```
+
+`resample` keeps the file's stored voxel type and NIfTI orientation codes, and writes
+with the compression in your settings file.
 
 ```bash
 niitrous config show
@@ -334,6 +375,48 @@ decompress in parallel across all cores and only read the members a slice touche
 uv run python bench/bench_io.py
 ```
 
+### Resampling (vs. SimpleITK 2.5.8)
+
+A 256×256×160 `int16` volume with 1×1×2.5 mm voxels, already in memory, both libraries
+on all cores.
+
+| New spacing (mm) | Mode    | niitrous | SimpleITK | Speedup |
+| ---------------- | ------- | -------: | --------: | ------: |
+| 1 × 1 × 1        | nearest |   1.8 ms |    6.7 ms |    3.8× |
+|                  | linear  |   2.7 ms |    9.1 ms |    3.4× |
+|                  | cubic   |    39 ms |    824 ms |     21× |
+| 0.7 × 0.7 × 1.25 | nearest |   1.9 ms |     10 ms |    5.4× |
+|                  | linear  |   6.3 ms |     20 ms |    3.2× |
+|                  | cubic   |    47 ms |   1515 ms |     32× |
+| 1.5 × 1.5 × 1.5  | nearest |   0.9 ms |    2.3 ms |    2.4× |
+|                  | linear  |   2.4 ms |    3.3 ms |    1.4× |
+|                  | cubic   |    45 ms |    463 ms |     10× |
+| 2 × 2 × 5        | nearest |   0.6 ms |    0.7 ms |    1.2× |
+|                  | linear  |   0.9 ms |    0.7 ms |    0.9× |
+|                  | cubic   |    43 ms |    276 ms |    6.4× |
+
+The niitrous times include copying the NumPy array into Rust (about 0.5 ms here), which
+is what is left of the gap in the last linear row.
+
+Linear and cubic results match SimpleITK to within 0.0005 on float32 data
+(rounding error). Nearest is identical except where a position falls exactly half-way
+between two voxels, where rounding error decides in both libraries.
+
+Labels: the same grid as `uint8` with 24 ellipsoids, resampled to 0.7×0.7×1.25 mm. Each
+cell is the share of voxels with the same label as the SimpleITK interpolator, and the
+mean Dice over labels.
+
+| niitrous, `is_label=True` |   Time | vs. NearestNeighbor (10 ms) | vs. LabelLinear (684 ms) | vs. LabelGaussian (2247 ms) |
+| ------------------------- | -----: | --------------------------- | ------------------------ | --------------------------- |
+| nearest                   | 2.1 ms | 99.976%, Dice 0.9990        | 99.633%, Dice 0.9814     | 99.579%, Dice 0.9718        |
+| linear                    |  34 ms | 99.635%, Dice 0.9816        | 99.992%, Dice 0.9996     | 99.804%, Dice 0.9840        |
+| cubic                     | 319 ms | 99.588%, Dice 0.9745        | 99.852%, Dice 0.9886     | 99.896%, Dice 0.9926        |
+
+```bash
+uv sync --group bench
+uv run python bench/bench_resample.py
+```
+
 ## Development
 
 Requires a Rust toolchain and [uv](https://docs.astral.sh/uv/). Run `uv sync` to build
@@ -374,6 +457,31 @@ which build from C/C++ source and require a C++ compiler. The `zstd` feature add
 Zstandard support, and `libdeflate` speeds up reading standard gzip files; both build
 from C source. Python wheels are built with all three; for the Rust crates, pass
 `--features codecs,zstd,libdeflate`.
+
+### Releasing
+
+Versions live in the root `Cargo.toml`: `workspace.package.version`, and the three
+`niitrous-*` entries under `workspace.dependencies`, which must match it. The Python
+package takes its version from there.
+
+1. Bump the version, merge to `main`, and tag the commit `vX.Y.Z`.
+2. Pushing the tag runs `.github/workflows/release.yml`: it builds wheels for Linux,
+   macOS and Windows plus a source distribution, uploads them to PyPI, and publishes
+   `niitrous-io`, `niitrous-core` and `niitrous-cli` to crates.io.
+
+Both uploads use trusted publishing, so no tokens are stored. One-time setup:
+
+- **PyPI:** add a pending publisher for `niitrous` naming this repository, the workflow
+  `release.yml` and the environment `pypi`.
+- **crates.io:** trusted publishing can only be configured for a crate that exists, so
+  publish the first version by hand, then add the repository, `release.yml` and the
+  environment `crates-io` as a trusted publisher on each crate:
+
+  ```bash
+  cargo publish -p niitrous-io -p niitrous-core -p niitrous-cli
+  ```
+
+Running the workflow by hand (without a tag) builds everything and publishes nothing.
 
 ## Compatibility
 
@@ -433,7 +541,7 @@ both directions.
 | FreeSurfer MGH / MGZ   | `header/mgh.rs`, `formats/mgh.rs`         | Done       | Tags after the footer are not preserved                                      |
 | Load/save & `Image`    | `formats/mod.rs`, `image.rs`              | Done       | Single `Image` type; format detected from content                            |
 | Orientations & funcs   | `orient.rs`, `funcs.rs`                   | Done       | 4×4 affines; `squeeze`, `concat`, `four_to_three`                            |
-| Resampling             | `resample.rs`                             | Partial    | B-spline `affine_transform` only                                             |
+| Resampling             | `resample.rs`                             | Partial    | B-spline `affine_transform`; `Image.resample` to new voxel sizes (not in nibabel) |
 | Header battery runners | —                                         | Not ported | Headers are fixed on load without diagnostic reports                         |
 
 Future formats not yet started: GIFTI, CIFTI-2 (its NIfTI-2 files load with XML kept as
