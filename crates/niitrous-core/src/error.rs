@@ -1,8 +1,8 @@
 //! Error types.
 //!
-//! Every error keeps the legacy dicom2nifti code string (`.code()`), so scripts that
-//! matched on those strings can still do so, and adds a readable message that names
-//! the setting which relaxes the check.
+//! Every error preserves the legacy dicom2nifti error code (`.code()`) for
+//! compatibility with existing scripts and includes a clear message naming the setting
+//! that relaxes the check.
 
 use std::path::PathBuf;
 
@@ -63,9 +63,9 @@ impl ValidationCode {
 
     fn summary(self) -> &'static str {
         match self {
-            Self::TooFewSlices => "the series has fewer than 4 slices (probably a localizer)",
+            Self::TooFewSlices => "series has fewer than 4 slices (likely a localizer)",
             Self::ImageOrientationInconsistent => "the slices do not all have the same orientation",
-            Self::NonCubicalImage => "the volume is not orthogonal (gantry tilt?)",
+            Self::NonCubicalImage => "volume is not orthogonal (possible gantry tilt)",
             Self::SliceIncrementInconsistent => "the spacing between slices is not constant",
             Self::InstanceNumberInconsistent => "instance numbers do not follow slice position",
             Self::ImplicitVrEnhancedDicom => "enhanced multiframe DICOM with implicit VR",
@@ -78,7 +78,7 @@ impl ValidationCode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidationError {
     pub code: ValidationCode,
-    /// Extra detail about this particular failure; may be empty.
+    /// Additional context for this failure, if available.
     pub detail: String,
     /// The files that triggered the failure, when known.
     pub files: Vec<PathBuf>,

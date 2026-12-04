@@ -48,7 +48,7 @@ pub use niitrous_io::dtype::{DType, VoxelData, rgba_into_bytes};
 pub struct Diffusion {
     /// B-values in s/mm².
     pub bvals: Vec<f64>,
-    /// Unit gradient directions; zero for unweighted volumes.
+    /// Unit gradient directions (zero vectors for unweighted volumes).
     pub bvecs: Vec<[f64; 3]>,
 }
 
@@ -56,11 +56,11 @@ pub struct Diffusion {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Volume {
     pub data: VoxelData,
-    /// `[x, y, z]` or `[x, y, z, t]`; `data` is in Fortran order over these axes.
+    /// Volume dimensions (`[x, y, z]` or `[x, y, z, t]`), with `data` stored in Fortran order.
     pub shape: Vec<usize>,
-    /// Voxel-to-world transform (RAS millimetres), row-major.
+    /// Row-major voxel-to-world affine transform in RAS millimeters.
     pub affine: Affine,
-    /// Diffusion b-values, one per volume; `None` for non-diffusion data.
+    /// Diffusion b-values (one per volume), or `None` for non-diffusion data.
     pub bvals: Option<Vec<f64>>,
     /// Diffusion gradient directions, one per volume.
     pub bvecs: Option<Vec<[f64; 3]>>,
@@ -78,8 +78,8 @@ pub struct Outputs {
     pub bvec: Option<PathBuf>,
 }
 
-/// How converting one series went. [`crate::convert`] returns one per series, so a
-/// failure in one series never hides the others.
+/// Conversion result for a single series. [`crate::convert`] returns one per series so
+/// an error in one does not hide the rest.
 #[derive(Debug)]
 pub struct SeriesOutcome {
     pub series: Series,

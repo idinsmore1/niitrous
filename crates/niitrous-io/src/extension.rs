@@ -8,7 +8,7 @@
 use crate::error::{Error, Result};
 use crate::header::Endian;
 
-/// `nifti1.extension_codes`, the commonly met ones.
+/// Common NIfTI extension codes (matching `nifti1.extension_codes`).
 pub const CODES: [(i32, &str); 8] = [
     (0, "ignore"),
     (2, "dicom"),

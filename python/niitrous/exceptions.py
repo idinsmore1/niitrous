@@ -1,7 +1,7 @@
 """Exceptions raised by niitrous.
 
-Every conversion error keeps the code string that dicom2nifti used (``.code``), so
-code that matched on those strings keeps working.
+Conversion errors preserve dicom2nifti's error codes on ``.code``, so callers matching
+on those strings continue to work.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ __all__ = [
 class NiitrousError(Exception):
     """Base class for all niitrous errors."""
 
-    #: The dicom2nifti error code, e.g. ``"SLICE_INCREMENT_INCONSISTENT"``, if there is one.
+    #: Compatible dicom2nifti error code (e.g., ``"SLICE_INCREMENT_INCONSISTENT"``), or ``None``.
     code: str | None = None
 
     def __init__(self, message: str, code: str | None = None) -> None:
@@ -31,10 +31,10 @@ class NiitrousError(Exception):
 
 
 class ValidationError(NiitrousError):
-    """The series failed one of the input checks.
+    """Raised when a DICOM series fails validation.
 
-    ``setting`` names the option that turns the check off, when there is one: pass
-    ``<setting>=False`` (or ``strict=False`` for all checks) to convert anyway.
+    When applicable, ``setting`` names the option that disables the failing check.
+    Pass ``<setting>=False`` (or ``strict=False`` to disable all checks) to bypass it.
     """
 
     def __init__(
@@ -50,7 +50,7 @@ class ValidationError(NiitrousError):
 
 
 class DicomReadError(NiitrousError):
-    """No DICOM files were found, or a file could not be read."""
+    """Raised when no DICOM files are found or a DICOM file cannot be read."""
 
     def __init__(
         self, message: str, code: str | None = None, path: str | Path | None = None
@@ -60,16 +60,16 @@ class DicomReadError(NiitrousError):
 
 
 class UnsupportedError(NiitrousError):
-    """The data is valid DICOM but of a kind niitrous cannot convert."""
+    """Raised for valid DICOM data or image operations that niitrous does not support."""
 
 
 class ConfigError(NiitrousError, ValueError):
-    """An unknown setting, an invalid value, or an unreadable settings file."""
+    """Raised for an unknown setting, invalid option value, or unreadable config file."""
 
 
 class ImageFileError(NiitrousError):
-    """The file is not an image niitrous reads, or it is cut short or damaged."""
+    """Raised when an image file has an unsupported format, is truncated, or is corrupted."""
 
 
 class HeaderError(NiitrousError, ValueError):
-    """A header field was given, or holds, a value its format does not allow."""
+    """Raised when a header field is assigned or contains a value disallowed by the file format."""

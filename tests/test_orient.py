@@ -58,7 +58,7 @@ def test_codes_and_transforms():
     for bad in ("RA", "RLS", "XYZ"):
         with pytest.raises(nt.UnsupportedError):
             orient.axcodes2ornt(bad)
-    with pytest.raises(ValueError, match="three rows"):
+    with pytest.raises(ValueError, match=r"\(3, 2\) array"):
         orient.ornt2axcodes([[0, 1], [1, 1]])
     with pytest.raises(nt.UnsupportedError):
         orient.ornt_transform([[0, 1], [0, 1], [1, 1]], nio.axcodes2ornt("RAS"))
@@ -103,7 +103,7 @@ def test_reorient_images(tmp_path, name):
         assert np.allclose(ours.affine, theirs.affine)
         assert np.array_equal(ours.numpy(), np.asarray(theirs.dataobj))
 
-    # Saved and read back by nibabel, it is the image nibabel made.
+    # Reoriented image saved by niitrous matches nibabel's output when reloaded.
     suffix = ".mgz" if name.endswith(".mgz") else ".nii.gz"
     theirs = expected.as_reoriented(
         nio.ornt_transform(nio.io_orientation(expected.affine), nio.axcodes2ornt("LPS"))
@@ -157,7 +157,7 @@ def test_squeeze_concat_split():
     assert nt.concat([nt.Image(volumes[0], affine), other], check_affines=False).shape == (3, 4, 5, 2)
     with pytest.raises(nt.UnsupportedError):
         nt.four_to_three(other)
-    with pytest.raises(ValueError, match="out of range"):
+    with pytest.raises(ValueError, match="out of bounds"):
         nt.concat([other, other], axis=3)
     # From files, lazily loaded.
     lazy = nt.load(DATA / "example4d.nii.gz")

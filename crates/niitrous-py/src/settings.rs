@@ -59,7 +59,7 @@ impl PySettings {
         match self.inner.to_map().get(name) {
             Some(value) => json_to_py(py, value),
             None => Err(PyAttributeError::new_err(format!(
-                "Settings has no setting '{name}'"
+                "Settings has no attribute '{name}'"
             ))),
         }
     }
@@ -78,7 +78,7 @@ impl PySettings {
 
     fn __setattr__(&self, name: &str, _value: &Bound<'_, PyAny>) -> PyResult<()> {
         Err(PyAttributeError::new_err(format!(
-            "Settings is immutable; use settings.replace({name}=...) to get a changed copy"
+            "Settings is immutable. Use settings.replace({name}=...) to create a modified copy."
         )))
     }
 

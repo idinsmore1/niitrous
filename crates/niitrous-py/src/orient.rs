@@ -23,8 +23,7 @@ fn to_rows(ornt: &Ornt) -> Rows {
 fn from_rows(rows: &Bound<'_, PyAny>) -> PyResult<Ornt> {
     let invalid = || {
         PyValueError::new_err(
-            "an orientation is three rows of (axis, direction), with axes 0, 1 and 2 and \
-             directions 1 or -1",
+            "orientation must be a (3, 2) array of (axis, direction) pairs, where axis is 0, 1, or 2 and direction is 1 or -1",
         )
     };
     // Whole numbers, whether they come as ints or as the floats nibabel uses.
@@ -142,7 +141,7 @@ pub(crate) fn concat(
     let axis = match axis {
         Some(axis) if axis < -ndim || axis >= ndim => {
             return Err(PyValueError::new_err(format!(
-                "axis {axis} is out of range for images of {ndim} dimensions"
+                "axis {axis} is out of bounds for {ndim}D images"
             )));
         }
         Some(axis) if axis < 0 => Some((axis + ndim) as usize),

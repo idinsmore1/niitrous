@@ -41,8 +41,9 @@ impl Compression {
         }
     }
 
-    /// The compression a file name asks for: `.gz` and `.mgz` are gzip, `.zst` is
-    /// Zstandard, anything else is uncompressed. Case is ignored, as in nibabel.
+    /// Infers compression from a filename extension: `.gz` and `.mgz` map to gzip, `.zst`
+    /// maps to Zstandard, and all other extensions are uncompressed. Case is ignored, as
+    /// in nibabel.
     pub fn from_path(path: &Path) -> Self {
         let name = path
             .file_name()
@@ -58,7 +59,7 @@ impl Compression {
     }
 }
 
-/// How a file being read is compressed, told from its first bytes rather than its name.
+/// Compression format detected from a file's leading magic bytes rather than its filename.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     None,
@@ -112,7 +113,7 @@ impl Default for WriteOptions {
 fn no_zstd() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "this build of niitrous has no Zstandard support (the `zstd` feature is off)",
+        "Zstandard support is not enabled in this build of niitrous (rebuild with the `zstd` feature)",
     )
 }
 
@@ -164,7 +165,7 @@ pub fn write_file(path: &Path, parts: &[&[u8]], options: &WriteOptions) -> io::R
     write(file, parts, options)
 }
 
-/// A stream being inflated front to back, and how far it has got.
+/// A sequentially decompressed stream and its current byte offset.
 struct Stream {
     reader: Box<dyn Read + Send>,
     position: u64,
@@ -185,9 +186,9 @@ enum Kind {
 
 /// The uncompressed bytes of a file, readable at any offset from any thread.
 ///
-/// Uncompressed files and indexed gzip files are read where the bytes are, in
-/// parallel. Other compressed files are inflated from the start: reading forwards
-/// continues where the last read stopped, and reading backwards starts over.
+/// Uncompressed and indexed gzip files support random access and parallel reads. Other
+/// compressed files are decompressed sequentially: forward reads continue from the
+/// current position, while backward reads restart from the beginning.
 pub struct Source {
     path: PathBuf,
     codec: Codec,
@@ -219,7 +220,7 @@ fn decoder(codec: Codec, file: File) -> io::Result<Box<dyn Read + Send>> {
 }
 
 impl Source {
-    /// Opens `path`, telling the codec from the file's first bytes.
+    /// Opens `path` and detects its compression codec from the leading bytes.
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
@@ -297,11 +298,10 @@ impl Source {
         }
     }
 
-    /// Serves a read that needs most of a gzip file by inflating the whole file in one
-    /// go, which libdeflate does about twice as fast as a stream decoder. `false` if
-    /// that does not apply, and the stream should be used: the read is small or early
-    /// in the file, the file is not a single gzip member of known size, or it is too
-    /// large to hold twice over.
+    /// Decompresses an entire single-member gzip file at once with libdeflate (roughly
+    /// 2x faster than streaming) when a read covers most of the file. Returns `false` to
+    /// fall back to streaming if the read is small or near the start, the file has
+    /// multiple members, or it exceeds the memory limit.
     #[cfg(feature = "libdeflate")]
     fn read_whole(&self, offset: u64, out: &mut [u8]) -> io::Result<bool> {
         use rayon::prelude::*;
@@ -331,8 +331,8 @@ impl Source {
         read_exact_at_parallel(&file, &mut compressed, 0)?;
         let mut whole = vec![0u8; size as usize];
         let inflated = libdeflater::Decompressor::new().gzip_decompress(&compressed, &mut whole);
-        // A file of several members stops short here, or by rare chance does not and
-        // has another member's trailer at its end: then it is the stream's to read.
+        // Multi-member files fail the length or CRC check here and fall back to the
+        // streaming decoder.
         let crc = u32::from_le_bytes(trailer[..4].try_into().expect("four bytes"));
         if inflated.ok() != Some(whole.len()) || libdeflater::crc32(&whole) != crc {
             return Ok(false);
@@ -349,8 +349,8 @@ impl Source {
         Ok(false)
     }
 
-    /// Like [`Source::read_at`], but stops early at the end of the data; returns the
-    /// number of bytes read. For headers, whose length is not known up front.
+    /// Like [`Source::read_at`], but stops at EOF and returns the number of bytes read.
+    /// Used for headers whose exact length is not known in advance.
     pub fn read_up_to(&self, offset: u64, out: &mut [u8]) -> io::Result<usize> {
         if let Some(len) = self.uncompressed_len() {
             let available = len.saturating_sub(offset).min(out.len() as u64) as usize;

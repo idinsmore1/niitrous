@@ -212,7 +212,7 @@ def test_nibabel_reads_files_niitrous_writes(dtype, tmp_path):
             assert np.array_equal(again.numpy(), data) and again.dtype == data.dtype
 
 
-def test_colour(tmp_path):
+def test_color(tmp_path):
     rgb = np.dtype([("R", "u1"), ("G", "u1"), ("B", "u1")])
     data = np.zeros((2, 3, 4), dtype=rgb)
     data["R"], data["G"], data["B"] = 1, np.arange(4), 200
@@ -221,7 +221,7 @@ def test_colour(tmp_path):
     assert loaded.get_data_dtype() == rgb and np.array_equal(np.asarray(loaded.dataobj), data)
     again = nt.load(path)
     assert again.dtype == rgb and np.array_equal(again.numpy(), data)
-    with pytest.raises(nt.UnsupportedError, match="colour"):
+    with pytest.raises(nt.UnsupportedError, match="color"):
         again.get_fdata()
 
 

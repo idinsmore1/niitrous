@@ -1,16 +1,17 @@
 //! niitrous: fast DICOM to NIfTI conversion.
 //!
 //! A Rust rewrite of [dicom2nifti](https://github.com/icometrix/dicom2nifti). This crate
-//! is the engine; `niitrous-py` exposes it to Python and `niitrous-cli` to the shell.
+//! is the core conversion engine. `niitrous-py` exposes it to Python, and `niitrous-cli`
+//! provides the command-line interface.
 //!
 //! Three entry points:
 //! - [`scan`] lists the series in the input without decoding pixels.
 //! - [`read`] converts one series in memory.
 //! - [`convert`] converts every series and writes NIfTI files and sidecars.
 //!
-//! Status: classic and enhanced series convert through the vendor-neutral path, which
-//! covers anatomical data from every vendor, and Siemens, GE and Philips 4D and
-//! diffusion series through their own. With `resample` on, gantry-tilted volumes and
+//! Status: Classic and enhanced anatomical series from all vendors use the
+//! vendor-neutral path, while Siemens, GE, and Philips 4D and diffusion series use
+//! vendor-specific converters. When `resample` is enabled, gantry-tilted volumes and
 //! series with uneven slice spacing are resampled onto an orthogonal grid.
 
 pub mod config;
@@ -106,7 +107,8 @@ fn scan_series(sources: &[PathBuf], settings: &Settings) -> Result<Vec<Series>> 
     Ok(group_series(headers))
 }
 
-/// The directory shared by all files of a series, for the sidecar's `source`.
+/// Returns the common parent directory of all files in a series, used for the sidecar's
+/// `source` field.
 fn common_directory(files: &[PathBuf]) -> String {
     let mut common: Option<&Path> = files.first().and_then(|f| f.parent());
     for file in files {
@@ -122,12 +124,13 @@ fn common_directory(files: &[PathBuf]) -> String {
         .unwrap_or_default()
 }
 
-/// Converts one scanned series to a [`Volume`]: read, convert, reorient, describe.
+/// Converts a single scanned series into a [`Volume`] by reading instances, assembling
+/// pixels, reorienting, and building sidecar metadata.
 fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
     let instances = read::read_instances(&series.files)?;
     let converted = vendor::convert(instances, settings)?;
 
-    // As in dicom2nifti, asking for resampling implies reorientation (there to LAS).
+    // Matching dicom2nifti, enabling resampling implies reorientation (dicom2nifti targets LAS; niitrous defaults to RAS).
     let target = match settings.orientation {
         Orientation::Native if settings.resample => Orientation::Ras,
         other => other,
@@ -139,8 +142,8 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
         let &[x, y, z] = shape.as_slice() else {
             return Err(Error::Unsupported {
                 code: "UNSUPPORTED_DATA",
-                message: "only 3D volumes can be resampled; set `resample` to false to \
-                          convert this tilted 4D series as it is"
+                message: "only 3D volumes can be resampled. Set `resample` to false to \
+                          convert this tilted 4D series without resampling."
                     .into(),
             });
         };
@@ -155,7 +158,7 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
             settings.resample_padding,
             settings.resample_spline_order,
         )?;
-        // The new grid keeps x and y but may point z the other way.
+        // The resampled grid preserves the x and y axes but may invert z.
         nifti::reorient::reorient(data, &shape, affine, target)?
     } else {
         (data, shape, affine)
@@ -192,15 +195,16 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
     })
 }
 
-/// Lists the DICOM series under `sources` (directories are walked recursively; files
-/// are taken as given). Reads headers only.
+/// Lists the DICOM series found under `sources`, recursively scanning directories and
+/// inspecting individual files directly. Reads headers only.
 pub fn scan(sources: &[PathBuf], settings: &Settings) -> Result<Vec<Series>> {
     settings.validate()?;
     in_pool(settings.threads, || scan_series(sources, settings))?
 }
 
-/// Converts one series to an in-memory [`Volume`]. `series_uid` selects the series when
-/// `sources` holds more than one; with several series and no selection this is an error.
+/// Converts a single series to an in-memory [`Volume`]. Pass `series_uid` to select a
+/// specific series when `sources` contains more than one. Returns an error if multiple
+/// series are found and `series_uid` is `None`.
 pub fn read(sources: &[PathBuf], series_uid: Option<&str>, settings: &Settings) -> Result<Volume> {
     settings.validate()?;
     in_pool(settings.threads, || {
@@ -224,7 +228,7 @@ pub fn read(sources: &[PathBuf], series_uid: Option<&str>, settings: &Settings) 
                 return Err(Error::Unsupported {
                     code: "UNSUPPORTED_DATA",
                     message: format!(
-                        "the input holds {} series; choose one with `series`: {}",
+                        "input contains {} series. Specify one with `series_uid`: {}",
                         all.len(),
                         listing.join(", ")
                     ),
@@ -299,8 +303,9 @@ fn output_stems(series: &[Series], template: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Splits an output path that names a NIfTI file (`.nii` or `.nii.gz`) into its
-/// directory, stem and compression. None for anything else, which is a directory.
+/// Splits an explicit NIfTI output path (`.nii` or `.nii.gz`) into its parent
+/// directory, filename stem, and compression mode. Returns `None` if `out` should be
+/// treated as an output directory.
 fn file_target(out: &Path) -> Option<(PathBuf, String, Compression)> {
     if out.is_dir() {
         return None;
@@ -324,10 +329,10 @@ fn file_target(out: &Path) -> Option<(PathBuf, String, Compression)> {
 
 /// Converts every series under `sources`, in parallel across series.
 ///
-/// `out` is a directory, where files are named by `settings.output_naming`, or the path
-/// of one `.nii` / `.nii.gz` file. A file path needs `sources` to hold exactly one
-/// series; its extension decides the compression, and the sidecar and diffusion files
-/// go next to it under the same name.
+/// `out` may be either a directory (naming files with `settings.output_naming`) or a
+/// single `.nii` / `.nii.gz` file path. When `out` is a file path, `sources` must
+/// contain exactly one series. The file extension determines compression, and
+/// sidecar/diffusion files are written alongside it with the same stem.
 ///
 /// The outer `Result` is for failures that prevent starting at all. Per-series failures
 /// are reported in each [`SeriesOutcome`], unless `settings.on_error` is `raise`, in
@@ -365,8 +370,8 @@ pub fn convert_with_progress(
                     return Err(Error::Unsupported {
                         code: "UNSUPPORTED_DATA",
                         message: format!(
-                            "the input holds {} series, which cannot all be written to {}; \
-                             give an output directory, or an input with one series",
+                            "input contains {} series and cannot be written to a single file ({}). \
+                             Specify an output directory or provide an input with only one series.",
                             all.len(),
                             out.display()
                         ),

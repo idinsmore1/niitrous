@@ -109,7 +109,7 @@ fn pairs<O: Float>(parts: Vec<O>) -> Vec<[O; 2]> {
 ///
 /// The result is `float64`, or `float32` with `single`, which is the double-precision
 /// result rounded, as `get_fdata(dtype=np.float32)` gives. Complex data stays complex
-/// (`complex128` or `complex64`); the intercept is added to the real part. Colour data
+/// (`complex128` or `complex64`); the intercept is added to the real part. Color data
 /// cannot be scaled.
 pub fn to_float(
     bytes: &[u8],
@@ -122,7 +122,7 @@ pub fn to_float(
     if dtype.is_colour() {
         return Err(Error::Unsupported {
             code: "UNSUPPORTED_DATA",
-            message: "colour voxels cannot be converted to floating point".to_owned(),
+            message: "color voxels cannot be converted to floating point".to_owned(),
         });
     }
     if bytes.len() % dtype.size() != 0 {
@@ -165,7 +165,7 @@ pub fn to_float(
         DType::U64 => run!(u64),
         DType::F32 | DType::C64 => run!(f32),
         DType::F64 | DType::C128 => run!(f64),
-        DType::Rgb | DType::Rgba => unreachable!("colour is refused above"),
+        DType::Rgb | DType::Rgba => unreachable!("color is refused above"),
     })
 }
 

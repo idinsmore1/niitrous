@@ -8,11 +8,11 @@ To migrate a script, change its import and nothing else::
     dicom2nifti.convert_directory(dicom_dir, out_dir)
     dicom2nifti.dicom_series_to_nifti(series_dir, "out.nii.gz")
 
-Signatures, return values and output file names match dicom2nifti. New code should use
-:func:`niitrous.scan`, :func:`niitrous.read` and :func:`niitrous.convert`.
+Signatures, return values, and output filenames match dicom2nifti. New code should use
+:func:`niitrous.scan`, :func:`niitrous.read`, and :func:`niitrous.convert`.
 
-dicom2nifti's global ``settings.disable_validate_*()`` switches have no equivalent here:
-set the option in the settings file, or wrap the call in
+dicom2nifti's global ``settings.disable_validate_*()`` toggles have no direct
+equivalent here. Instead, set the option in your config file or wrap the call in
 ``niitrous.settings.override(validate_...=False)``.
 """
 
@@ -25,7 +25,7 @@ from ._api import convert, read
 
 __all__ = ["dicom_series_to_nifti", "convert_directory"]
 
-# dicom2nifti dropped periods from file names; see niitrous.normalize_name(legacy=True).
+# dicom2nifti strips periods from filenames (see niitrous.normalize_name(legacy=True)).
 _LEGACY_NAMING = "{series_number}_{series_description_legacy}"
 
 
@@ -38,11 +38,11 @@ def dicom_series_to_nifti(
     output_file: str | os.PathLike[str] | None = None,
     reorient_nifti: bool = True,
 ) -> dict[str, Any]:
-    """Convert a directory holding a single series.
+    """Convert a directory containing a single DICOM series.
 
-    Returns dicom2nifti's dictionary: ``NII`` (a nibabel image, so nibabel must be
-    installed), ``NII_FILE`` when ``output_file`` is given, and ``BVAL``/``BVEC`` arrays
-    with ``BVAL_FILE``/``BVEC_FILE`` for diffusion data.
+    Returns a dictionary matching dicom2nifti's format: ``NII`` (a nibabel image;
+    requires ``nibabel``), ``NII_FILE`` if ``output_file`` is provided, and
+    ``BVAL``/``BVEC`` (plus ``BVAL_FILE``/``BVEC_FILE``) for diffusion series.
     """
     volume = read(original_dicom_directory, orientation=_orientation(reorient_nifti))
     result: dict[str, Any] = {"NII": volume.to_nibabel()}
@@ -64,10 +64,11 @@ def convert_directory(
     compression: bool = True,
     reorient: bool = True,
 ) -> None:
-    """Convert every series under ``dicom_directory`` into ``output_folder``.
+    """Convert all DICOM series in ``dicom_directory`` into ``output_folder``.
 
-    As in dicom2nifti, series that fail are skipped and nothing is returned, and no
-    sidecar is written. Use :func:`niitrous.convert` to see what happened to each series.
+    Matches dicom2nifti's behavior: failed series are silently skipped, no JSON
+    sidecars are written, and ``None`` is returned. Use :func:`niitrous.convert`
+    for per-series results and error reporting.
     """
     convert(
         dicom_directory,

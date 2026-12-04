@@ -13,14 +13,14 @@ IDENTIFYING_KEYWORDS: list[str]
 
 @final
 class Settings:
-    """An immutable set of options.
+    """Immutable configuration options for DICOM conversion and I/O.
 
-    ``Settings()`` gives the built-in defaults; ``niitrous.config.load()`` gives the
-    defaults with your settings file applied. Derive variations with ``replace``.
-    Unknown names and invalid values raise ``ConfigError``.
+    ``Settings()`` returns the built-in defaults, while ``niitrous.config.load()``
+    applies overrides from your settings file. Use ``replace()`` to create modified
+    copies. Unknown field names and invalid values raise ``ConfigError``.
     """
 
-    # Validation. `strict=False` turns every validate_* check off at once.
+    # Validation (strict=False disables all validate_* checks)
     strict: bool
     validate_slicecount: bool
     validate_orientation: bool
@@ -85,7 +85,7 @@ def cli_main(argv: list[str]) -> int: ...
 
 @final
 class Header:
-    """An image header. Fields are read and set by name: ``header["descrip"]``."""
+    """Neuroimaging file header with dictionary-style field access (e.g., ``header["descrip"]``)."""
 
     def __init__(self, format: str | int | None = None) -> None: ...
     @staticmethod
@@ -123,7 +123,7 @@ class Header:
 
 @final
 class ArrayProxy:
-    """An array still in its file; ``numpy.asarray`` or indexing reads it."""
+    """Lazy proxy for an on-disk voxel array. Slice it or pass it to ``numpy.asarray()`` to load data."""
 
     @property
     def shape(self) -> tuple[int, ...]: ...
@@ -148,7 +148,7 @@ class ArrayProxy:
 
 @final
 class Image:
-    """An image: an array, the affine that places it in space, and a header."""
+    """Neuroimaging volume combining voxel data, a 4x4 voxel-to-world affine, and a file header."""
 
     def __init__(self, data: Any, affine: Any = None, header: Header | None = None) -> None: ...
     @property

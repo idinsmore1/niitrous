@@ -7,7 +7,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
-/// The voxel buffer as a flat numpy array that takes ownership of it: no copy. Colour
+/// The voxel buffer as a flat numpy array that takes ownership of it: no copy. Color
 /// data comes out as bytes, three or four per voxel, and complex data as floats, two
 /// per voxel.
 pub(crate) fn voxels_to_numpy(py: Python<'_>, data: VoxelData) -> Bound<'_, PyAny> {
@@ -29,7 +29,7 @@ pub(crate) fn voxels_to_numpy(py: Python<'_>, data: VoxelData) -> Bound<'_, PyAn
     }
 }
 
-/// The numpy dtype of an element type. Colour is a structured dtype with fields `R`,
+/// The numpy dtype of an element type. Color is a structured dtype with fields `R`,
 /// `G`, `B` and, for RGBA, `A`, as in nibabel.
 pub(crate) fn numpy_dtype<'py>(py: Python<'py>, dtype: DType) -> PyResult<Bound<'py, PyAny>> {
     let numpy = py.import("numpy")?;
@@ -111,7 +111,7 @@ pub(crate) fn array_to_voxels(
         };
     }
     direct!(I8: i8, U8: u8, I16: i16, U16: u16, I32: i32, U32: u32, I64: i64, U64: u64, F32: f32, F64: f64);
-    // Complex, colour, and anything not laid out contiguously: through bytes.
+    // Complex, color, and anything not laid out contiguously: through bytes.
     let order = PyDict::new(py);
     order.set_item("order", "F")?;
     let bytes = array.call_method("tobytes", (), Some(&order))?;

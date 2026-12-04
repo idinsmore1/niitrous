@@ -96,7 +96,7 @@ def test_several_series_need_a_choice(tmp_path):
     write_series(tmp_path / "b", uid="1.2.826.0.1.3680043.8.498.2", description="Sag T2")
     series = nt.scan(tmp_path)
     assert sorted(s.description_normalized for s in series) == ["body_ax_1.0", "sag_t2"]
-    with pytest.raises(nt.UnsupportedError, match="choose one with `series`"):
+    with pytest.raises(nt.UnsupportedError, match="Specify one with `series_uid`"):
         nt.read(tmp_path)
     assert nt.read(tmp_path, series=series[0]).shape == (COLUMNS, ROWS, SLICES)
     assert nt.read(tmp_path, series=series[1].uid).shape == (COLUMNS, ROWS, SLICES)
@@ -288,10 +288,10 @@ def test_resampling_a_tilted_series(tmp_path):
     off_diagonal = volume.affine[:3, :3] - np.diag(np.diag(volume.affine[:3, :3]))
     assert np.allclose(off_diagonal, 0)
     assert volume.affine[0, 0] > 0 and volume.affine[1, 1] > 0 and volume.affine[2, 2] > 0
-    # It is longer along y, to hold the slanted stack, with padding in the corners.
+    # Resampling extends the y dimension to fit the tilted stack, padding empty corners.
     assert volume.shape[0] == COLUMNS and volume.shape[1] > ROWS
     assert (volume.data == 9999).any()
-    # Nearest-neighbour resampling invents no values.
+    # Nearest-neighbor resampling introduces no new intensity values.
     assert set(np.unique(volume.data)) <= set(pixels.ravel()) | {9999}
     assert volume.meta["niitrous"]["shape"] == list(volume.shape)
 
@@ -300,17 +300,17 @@ def test_resampling_fills_a_missing_slice(tmp_path):
     pixels = write_series(tmp_path / "d", slices=6, skip_slice=3)
     options = {"validate_slice_increment": False, "resample": True}
 
-    # Without resampling the gap is ignored: five slices, as if evenly spaced.
+    # Without resampling, the gap is ignored and the five slices are stacked as if evenly spaced.
     assert nt.read(tmp_path / "d", validate_slice_increment=False).shape == (COLUMNS, ROWS, 5)
 
-    # With it, the grid is even again. Linear interpolation puts the mean of its two
-    # neighbours where the slice is missing, which for these pixels is the slice itself.
+    # With resampling, linear interpolation fills the missing slice with the mean of its
+    # two neighbors, recovering the exact original values for this linear ramp.
     volume = nt.read(tmp_path / "d", resample_spline_order=1, **options)
     assert volume.shape == (COLUMNS, ROWS, 6)
     assert np.allclose(np.diag(volume.affine), [0.5, 0.75, 2, 1])
     assert np.array_equal(volume.data, pixels.transpose(2, 1, 0)[::-1, ::-1, :])
 
-    # Nearest neighbour repeats a neighbouring slice there instead.
+    # Nearest-neighbor resampling duplicates an adjacent slice into the gap instead.
     nearest = nt.read(tmp_path / "d", **options)
     assert np.array_equal(nearest.data[:, :, [0, 1, 2, 4, 5]], volume.data[:, :, [0, 1, 2, 4, 5]])
     assert not np.array_equal(nearest.data[:, :, 3], volume.data[:, :, 3])
@@ -319,7 +319,7 @@ def test_resampling_fills_a_missing_slice(tmp_path):
 def test_convert_to_a_file_path(series_dir, tmp_path):
     nibabel = pytest.importorskip("nibabel")
     out = tmp_path / "new" / "dir" / "scan.nii.gz"
-    # The path is used as given, whatever the naming template says.
+    # Use the exact output path, ignoring the naming template.
     [result] = nt.convert(series_dir, out, naming="{series_uid}")
     assert result.path == out and out.is_file()
     assert result.sidecar_path == out.with_name("scan.json") and result.sidecar_path.is_file()
@@ -341,7 +341,7 @@ def test_convert_file_path_extension_sets_compression(series_dir, tmp_path):
 def test_convert_file_path_needs_one_series(tmp_path):
     write_series(tmp_path / "in" / "a", uid="1.2.3.1")
     write_series(tmp_path / "in" / "b", uid="1.2.3.2")
-    with pytest.raises(nt.UnsupportedError, match="holds 2 series"):
+    with pytest.raises(nt.UnsupportedError, match="contains 2 series"):
         nt.convert(tmp_path / "in", tmp_path / "scan.nii.gz")
     assert not (tmp_path / "scan.nii.gz").exists()
 

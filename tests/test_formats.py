@@ -180,7 +180,7 @@ def test_mgh_both_ways(tmp_path, dtype, shape, suffix):
     assert np.array_equal(np.asarray(loaded.dataobj), data)
     assert np.allclose(loaded.affine, AFFINE, atol=1e-5)
     assert np.allclose(loaded.header.get_zooms(), expected.header.get_zooms())
-    # A copy of their file is their file.
+    # Round-tripping an MGH/MGZ file preserves the exact bytes.
     copy = nt.load(theirs).save(tmp_path / "copy.mgh")
     plain = gzip.decompress(theirs.read_bytes()) if suffix == ".mgz" else theirs.read_bytes()
     assert copy.read_bytes() == plain[: len(copy.read_bytes())]

@@ -31,7 +31,7 @@ pub(crate) fn affine_from_py(value: &Bound<'_, PyAny>) -> PyResult<Affine> {
     let shape: Vec<usize> = array.getattr("shape")?.extract()?;
     if shape != [4, 4] {
         return Err(PyValueError::new_err(format!(
-            "an affine is a 4x4 matrix, not {shape:?}"
+            "affine must be a 4x4 matrix, got shape {shape:?}"
         )));
     }
     array.call_method0("tolist")?.extract()
@@ -69,7 +69,7 @@ fn value_from_py(value: &Bound<'_, PyAny>) -> PyResult<Value> {
         return Ok(Value::Floats(x));
     }
     Err(PyTypeError::new_err(
-        "a header field takes text, a number, or a sequence of numbers",
+        "header field values must be a string, number, or sequence of numbers",
     ))
 }
 
@@ -94,7 +94,7 @@ fn code_from_py(py: Python<'_>, code: Option<&Bound<'_, PyAny>>, current: i32) -
         io_err(
             py,
             niitrous_io::Error::Header(format!(
-                "{} is not an xform code; use one of {names:?} or 0 to 5",
+                "invalid xform code {}: expected one of {names:?} or an integer from 0 to 5",
                 code.repr().map(|r| r.to_string()).unwrap_or_default()
             )),
         )
@@ -114,7 +114,7 @@ impl PyHeader {
         io_err(
             py,
             niitrous_io::Error::Header(format!(
-                "a {} header has no qform, sform or units; those are NIfTI's",
+                "{} headers do not have qform, sform, or units (NIfTI only)",
                 self.inner.format()
             )),
         )
@@ -149,8 +149,8 @@ impl PyHeader {
         })
     }
 
-    /// Parses the bytes of a header as they are in a file; the format is told from
-    /// them. An Analyze header is read as SPM2.
+    /// Parse raw header bytes, detecting the format automatically. Analyze headers are
+    /// read as SPM2.
     #[staticmethod]
     fn from_bytes(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
         Ok(Self {
@@ -168,8 +168,8 @@ impl PyHeader {
         self.clone()
     }
 
-    /// This header in another format: shape, element type, voxel sizes, scaling and
-    /// description carry over, and the affine as far as the format holds one.
+    /// Convert this header to another format, preserving shape, dtype, voxel sizes,
+    /// scaling, description, and the affine (as supported by the target format).
     fn convert(&self, py: Python<'_>, format: &str) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.convert(format).map_err(|e| io_err(py, e))?,
@@ -294,8 +294,8 @@ impl PyHeader {
             .map_err(|e| io_err(py, e))
     }
 
-    /// The qform affine; with `coded=True`, `None` when its code is `unknown`.
-    /// NIfTI only, like the three methods after it.
+    /// Return the qform affine (NIfTI only). When `coded=True`, returns `None` if
+    /// `qform_code` is unknown (0).
     #[pyo3(signature = (coded=false))]
     fn get_qform<'py>(&self, py: Python<'py>, coded: bool) -> PyResult<Option<Bound<'py, PyAny>>> {
         let nifti = self.nifti(py)?;
@@ -305,7 +305,8 @@ impl PyHeader {
         affine_to_py(py, &nifti.qform()).map(Some)
     }
 
-    /// The sform affine; with `coded=True`, `None` when its code is `unknown`.
+    /// Return the sform affine (NIfTI only). When `coded=True`, returns `None` if
+    /// `sform_code` is unknown (0).
     #[pyo3(signature = (coded=false))]
     fn get_sform<'py>(&self, py: Python<'py>, coded: bool) -> PyResult<Option<Bound<'py, PyAny>>> {
         let nifti = self.nifti(py)?;
@@ -315,8 +316,9 @@ impl PyHeader {
         affine_to_py(py, &nifti.sform()).map(Some)
     }
 
-    /// Stores an affine in the qform, without its shears. `code` is a name such as
-    /// `"scanner"` or a number; left out, a code already set is kept, else `"aligned"`.
+    /// Store an affine in the qform (dropping any shear). `code` may be a name (e.g.,
+    /// `"scanner"`) or an integer; if omitted, preserves any existing nonzero code or
+    /// defaults to `"aligned"`.
     #[pyo3(signature = (affine, code=None))]
     fn set_qform(
         &mut self,
@@ -343,8 +345,8 @@ impl PyHeader {
         Ok(())
     }
 
-    /// The affine an image with this header has. For NIfTI: sform, else qform, else
-    /// one built from the shape and voxel sizes.
+    /// Return the best available affine for this header (for NIfTI: sform, then qform,
+    /// then a fallback derived from shape and voxel sizes).
     fn best_affine<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         affine_to_py(py, &self.inner.best_affine())
     }
@@ -546,7 +548,7 @@ impl PyArrayProxy {
     ) -> PyResult<Bound<'py, PyAny>> {
         if copy == Some(false) {
             return Err(PyValueError::new_err(
-                "an ArrayProxy has to be read from its file, which makes a copy",
+                "cannot return a zero-copy array from ArrayProxy; data must be read from disk",
             ));
         }
         read_proxy(py, &self.inner, dtype, true, 0)
@@ -592,10 +594,10 @@ enum Voxels {
     Array(Py<PyAny>),
 }
 
-/// An image: an array, the affine that places it in space, and a header.
+/// A neuroimaging volume combining voxel data, a 4x4 affine transform, and a header.
 ///
-/// `Image(data, affine)` wraps an array; `niitrous.load(path)` reads one from a file,
-/// leaving the voxels there until they are asked for.
+/// `Image(data, affine)` wraps an in-memory array, while `niitrous.load(path)` loads
+/// lazily from disk.
 #[pyclass(name = "Image", module = "niitrous")]
 pub(crate) struct PyImage {
     header: Py<PyHeader>,
@@ -753,7 +755,7 @@ impl PyImage {
         PyTuple::new(py, niitrous_io::affine::voxel_sizes(&affine))
     }
 
-    /// The voxels: an `ArrayProxy` while they are still in the file, else the array.
+    /// Voxel data: an `ArrayProxy` if still lazy on disk, or the in-memory NumPy array.
     #[getter]
     fn dataobj<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         Ok(match &self.voxels {
@@ -846,7 +848,7 @@ impl PyImage {
         let kind: String = dtype.getattr("kind")?.extract()?;
         if kind != "f" && kind != "c" {
             return Err(PyValueError::new_err(format!(
-                "get_fdata gives floating point; {dtype} is not"
+                "get_fdata() requires a floating-point dtype, got {dtype}"
             )));
         }
         let complex = match &self.voxels {
@@ -922,7 +924,7 @@ impl PyImage {
         Ok(path)
     }
 
-    /// Letters for the directions the voxel axes point in: `('R', 'A', 'S')`.
+    /// 3-letter axis orientation codes (e.g., `('R', 'A', 'S')`).
     #[getter]
     fn axcodes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let affine = affine_from_py(self.affine.bind(py))?;
@@ -930,9 +932,8 @@ impl PyImage {
         PyTuple::new(py, codes.chars().map(String::from).collect::<Vec<_>>())
     }
 
-    /// A copy with voxel axes pointing as `axcodes` says: `"RAS"`, `"LPS"`, any three
-    /// letters, or a sequence of them. Voxels keep their place in the world; the data
-    /// is read into memory.
+    /// Return a copy reoriented to match `axcodes` (e.g., `"RAS"`, `"LPS"`, or a
+    /// 3-element sequence). Preserves world coordinates and loads voxel data into memory.
     #[pyo3(signature = (axcodes=None))]
     fn reorient(&self, py: Python<'_>, axcodes: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         let codes = match axcodes.filter(|a| !a.is_none()) {
@@ -949,8 +950,9 @@ impl PyImage {
         Self::from_image(py, image, None)
     }
 
-    /// A copy with voxel axes as close to RAS as flips and reordering get them. With
-    /// `enforce_diag`, fails unless the affine is then free of rotation.
+    /// Return a copy reoriented as close to RAS+ as axis flips and permutations allow.
+    /// If `enforce_diag=True`, raises an error if the resulting affine still has
+    /// off-diagonal rotation.
     #[pyo3(signature = (enforce_diag=false))]
     fn as_closest_canonical(&self, py: Python<'_>, enforce_diag: bool) -> PyResult<Self> {
         let image = self.to_image(py)?;
@@ -965,7 +967,7 @@ impl PyImage {
             .dtype(py)?
             .getattr("name")
             .and_then(|n| n.extract())
-            .unwrap_or_else(|_| "colour".to_owned());
+            .unwrap_or_else(|_| "color".to_owned());
         Ok(format!(
             "Image(shape={:?}, dtype={dtype}, format={}, {})",
             self.shape_vec(py)?,
@@ -979,7 +981,6 @@ impl PyImage {
     }
 }
 
-/// Reads an image. The voxels stay in the file until they are asked for.
 /// Limits the threads that image reading, decompression, writing and DICOM conversion
 /// use when a call does not say; 0 means one per core.
 #[pyfunction]
@@ -993,6 +994,7 @@ pub(crate) fn get_threads() -> usize {
     niitrous_io::pool::effective_threads(0)
 }
 
+/// Load a neuroimaging file lazily, reading only the header until voxel data is accessed.
 #[pyfunction]
 pub(crate) fn load(py: Python<'_>, path: PathBuf) -> PyResult<PyImage> {
     let image = py

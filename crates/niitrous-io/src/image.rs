@@ -50,8 +50,8 @@ impl Header {
         })
     }
 
-    /// Parses the bytes of a header as they are in a file, telling the format from
-    /// them as [`crate::formats::load`] does. An Analyze header is read as SPM2.
+    /// Parses raw header bytes, detecting the format automatically (matching
+    /// [`crate::formats::load`]). Analyze headers are read as SPM2.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         if NiftiHeader::sniff(bytes).is_some() {
             NiftiHeader::parse(bytes).map(Self::Nifti)
@@ -61,7 +61,7 @@ impl Header {
         } else if AnalyzeHeader::sniff(bytes) {
             AnalyzeHeader::parse(bytes, Flavor::Spm2).map(Self::Analyze)
         } else {
-            Err(Error::format("not the header of a format niitrous reads"))
+            Err(Error::format("unrecognized image header format"))
         }
     }
 
@@ -447,7 +447,7 @@ impl Image {
             Data::Loaded(data) => {
                 if data.dtype().is_colour() {
                     return Err(Error::unsupported(
-                        "colour voxels cannot be converted to floating point",
+                        "color voxels cannot be converted to floating point",
                     ));
                 }
                 let wanted = match (data.dtype().is_complex(), single) {

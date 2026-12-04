@@ -53,7 +53,7 @@ pub fn concat(images: &[&Image], axis: Option<usize>, check_affines: bool) -> Re
             && (0..ndim).all(|a| Some(a) == axis || image.shape()[a] == first.shape()[a]);
         if !same_shape {
             return Err(Error::unsupported(format!(
-                "image {index} has shape {:?}, which does not go with {:?}",
+                "image {index} has shape {:?}, which is incompatible with {:?}",
                 image.shape(),
                 first.shape()
             )));

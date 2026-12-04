@@ -1,5 +1,5 @@
 //! Vendor-neutral conversion. Ports `convert_generic.py`: classic single-frame series
-//! (3D and multi-stack 4D), enhanced multiframe objects and colour images.
+//! (3D and multi-stack 4D), enhanced multiframe objects, and color images.
 //! With `resample` on and the spacing check off, series with uneven slice spacing are
 //! resampled onto an even grid (`_convert_slice_incement_inconsistencies`).
 
@@ -31,7 +31,7 @@ pub struct Converted {
 
 fn too_few() -> Error {
     ValidationError::new(ValidationCode::TooFewSlices)
-        .with_detail("nothing is left after removing duplicate, non-image and localizer slices")
+        .with_detail("no slices remain after removing duplicate, non-image, and localizer slices")
         .into()
 }
 
@@ -198,7 +198,7 @@ pub fn convert(instances: Vec<Instance>, settings: &Settings) -> Result<Converte
 
 /// `_convert_slice_incement_inconsistencies`: cuts position-sorted slices into runs of
 /// even spacing, each sharing its first slice with the run before, and resamples the
-/// runs into one volume. The slice spacing of the result is the commonest fine spacing
+/// runs into one volume. The output slice spacing is the most common fine spacing
 /// among the runs (the one nearest the 15th percentile, counted per slice gap).
 fn resample_uneven_spacing(
     sorted: &[Instance],
@@ -322,7 +322,7 @@ pub(crate) fn convert_4d(stacks: Vec<Vec<Instance>>) -> Result<Converted> {
             return Err(Error::DicomRead {
                 code: "MISSING_DICOM_FILES",
                 message: format!(
-                    "time point {index} has {} slices, the first has {}",
+                    "time point {index} has {} slices, but the first time point has {}",
                     block_shape[2], shape[2]
                 ),
                 path: None,
@@ -472,7 +472,8 @@ fn slice_of(data: &VoxelData, start: usize, len: usize) -> VoxelData {
     crate::map_voxel_type!(data, v => v[start..start + len].to_vec())
 }
 
-/// `convert_generic.multiframe_to_nifti`: one enhanced object holding the whole series.
+/// Ports `convert_generic.multiframe_to_nifti` for a single enhanced DICOM object
+/// containing the entire series.
 pub fn convert_multiframe(instances: Vec<Instance>, settings: &Settings) -> Result<Converted> {
     let instance = instances.first().ok_or_else(no_files)?;
     let obj = &instance.obj;
@@ -492,7 +493,7 @@ pub fn convert_multiframe(instances: Vec<Instance>, settings: &Settings) -> Resu
         // Not supported by dicom2nifti either.
         return Err(unsupported(
             "resampling an enhanced (multiframe) series with uneven slice spacing is not \
-             supported; set `resample` to false to convert it as it is"
+             supported. Set `resample` to false to convert it without resampling."
                 .into(),
         ));
     }

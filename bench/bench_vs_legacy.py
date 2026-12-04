@@ -1,23 +1,22 @@
-"""Time niitrous against dicom2nifti on dicom2nifti's own test data.
+"""Benchmark niitrous vs. dicom2nifti on dicom2nifti's test suite.
 
     uv sync --group bench
     uv run python bench/bench_vs_legacy.py [--repeat 3] [--filter siemens] [--synthetic 300]
     uv run python bench/bench_vs_legacy.py --scaling [--threads 1,2,4,8,16]
     uv run python bench/bench_vs_legacy.py --sizes
 
-The test data is tiny (a few slices per series), so those timings are mostly fixed
-overhead. `--synthetic N` adds a generated CT-like series of N 512x512 slices, which is
-closer to real use.
+The legacy test cases are tiny (just a few slices per series), so their timings mostly
+measure fixed overhead. Pass ``--synthetic N`` to include a generated CT-like series of
+N 512x512 slices for a more realistic workload.
 
-Needs the reference checkout at legacy/dicom2nifti (for the data) and the `bench`
-dependency group (for dicom2nifti itself). Both tools convert each series directory to a
-.nii.gz in a temporary directory, LAS-reoriented, which is what dicom2nifti does by
-default.
+Requires the reference checkout at ``legacy/dicom2nifti`` (for test data) and the
+``bench`` dependency group (for ``dicom2nifti``). Both tools convert each series to an
+LAS-reoriented ``.nii.gz`` file in a temporary directory (dicom2nifti's default).
 
-`--scaling` times niitrous at several thread counts on two generated workloads: one
-large series (threads split the work inside it) and a study of many series (threads
-also take a series each). `--sizes` compares the size of the gzipped output, and the
-time to write it, at several gzip levels.
+``--scaling`` benchmarks niitrous across thread counts on two synthetic workloads: a
+single large series (intra-series parallelism) and a multi-series study (inter-series
+parallelism). ``--sizes`` compares output file size and write time across gzip
+compression levels.
 """
 
 from __future__ import annotations
@@ -45,10 +44,10 @@ def cases(pattern: str | None) -> list[Path]:
 
 
 def write_synthetic(directory: Path, slices: int, content: str = "walk", series: int = 1) -> None:
-    """A 512x512 axial series of `slices` int16 slices.
+    """Write a synthetic 512x512 int16 axial CT series with ``slices`` slices.
 
-    `content` is "walk" (a random walk along each row: smooth, no flat areas) or
-    "phantom" (CT-like: noisy tissue in an ellipse, surrounded by constant air).
+    ``content`` may be ``"walk"`` (smooth random walk along each row with no flat
+    regions) or ``"phantom"`` (CT-like noisy tissue ellipse surrounded by constant air).
     """
     import numpy as np
     import pydicom
@@ -97,7 +96,7 @@ def write_synthetic(directory: Path, slices: int, content: str = "walk", series:
 
 
 def best_of(repeat: int, run: Callable[[Path], None]) -> float | None:
-    """Fastest of `repeat` runs in seconds, or None if the tool cannot convert the case."""
+    """Return the fastest of ``repeat`` runs in seconds, or ``None`` if conversion fails."""
     times = []
     for _ in range(repeat):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,7 +113,7 @@ def best_of(repeat: int, run: Callable[[Path], None]) -> float | None:
 
 
 def scaling(threads: list[int], repeat: int) -> None:
-    """niitrous at each thread count, next to dicom2nifti, on two generated workloads."""
+    """Benchmark niitrous thread scaling against dicom2nifti on two synthetic workloads."""
     import dicom2nifti
 
     with tempfile.TemporaryDirectory() as scratch:
@@ -154,7 +153,7 @@ def scaling(threads: list[int], repeat: int) -> None:
 
 
 def sizes(repeat: int) -> None:
-    """Size of the gzipped output, and the time to convert, at several gzip levels."""
+    """Compare gzip output file size and conversion time across compression levels."""
     import dicom2nifti
 
     with tempfile.TemporaryDirectory() as scratch:
@@ -192,9 +191,9 @@ def sizes(repeat: int) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repeat", type=int, default=3)
-    parser.add_argument("--filter", help="only cases whose path contains this text")
+    parser.add_argument("--filter", help="run only cases whose path contains this substring")
     parser.add_argument("--synthetic", type=int, metavar="N", help="add a series of N slices")
-    parser.add_argument("--scaling", action="store_true", help="time niitrous by thread count")
+    parser.add_argument("--scaling", action="store_true", help="benchmark niitrous thread scaling")
     parser.add_argument(
         "--threads",
         default="1,2,4,8,16",
@@ -205,12 +204,12 @@ def main() -> int:
     args = parser.parse_args()
 
     if not DATA.is_dir():
-        print(f"no test data at {DATA}; see README (Development)", file=sys.stderr)
+        print(f"test data not found at {DATA} (see Development in README)", file=sys.stderr)
         return 1
     try:
         import dicom2nifti
     except ImportError:
-        print("dicom2nifti is not installed; run `uv sync --group bench`", file=sys.stderr)
+        print("dicom2nifti is not installed. Run `uv sync --group bench`.", file=sys.stderr)
         return 1
     logging.disable(logging.CRITICAL)
     if args.scaling or args.sizes:

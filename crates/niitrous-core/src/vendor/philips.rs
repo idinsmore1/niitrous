@@ -4,18 +4,18 @@
 //! - classic files, one per slice (`_singleframe_to_nifti`): in instance-number order,
 //!   a repeat of the private slice number (2001,100A) is the same slice at the next
 //!   time point (`_get_grouped_dicoms`).
-//! - one enhanced multiframe object holding several stacks (`_multiframe_to_nifti`).
+//! - a single enhanced multiframe object containing multiple stacks (`_multiframe_to_nifti`).
 //!
-//! Diffusion data is recognised in both. Classic files carry the b-value and direction
-//! either in private elements (`_is_bval_type_a`) or in the standard diffusion elements
-//! (`_is_bval_type_b`); enhanced objects carry them per frame.
+//! Diffusion data is recognized in both layouts. Classic files store b-values and
+//! gradient directions in either private elements (`_is_bval_type_a`) or standard
+//! diffusion elements (`_is_bval_type_b`), while enhanced objects store them per frame.
 //!
-//! Kept as in the original, for identical output:
+//! Preserved from dicom2nifti for output parity:
 //! - when the last volume has a b-value of zero and some direction is non-zero, that
 //!   volume is dropped from the image and the tables (`_fix_diffusion_images`; Philips
-//!   appends a computed image there);
-//! - b-values are truncated to whole numbers and directions are taken as stored;
-//! - for enhanced objects the diffusion of volume `i` is read from frame `i`.
+//!   appends a derived image there).
+//! - b-values are truncated to whole numbers and directions are taken as stored.
+//! - for enhanced objects, the diffusion of volume `i` is read from frame `i`.
 
 use dicom_core::{Tag, VR};
 use dicom_dictionary_std::tags;
@@ -114,7 +114,7 @@ fn convert_singleframe_4d(groups: Vec<Vec<Instance>>) -> Result<Converted> {
     for (index, (block, block_shape)) in blocks.iter().enumerate() {
         if *block_shape != shape {
             return Err(missing_files(format!(
-                "time point {index} has {} slices, the first has {}",
+                "time point {index} has {} slices, but the first time point has {}",
                 block_shape[2], shape[2]
             )));
         }
@@ -150,7 +150,7 @@ fn convert_singleframe_4d(groups: Vec<Vec<Instance>>) -> Result<Converted> {
     })
 }
 
-/// A 4D block that can lose its last volume.
+/// A 4D voxel block whose final volume can be truncated.
 struct Volumes {
     data: VoxelData,
     shape: [usize; 4],
