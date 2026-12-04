@@ -105,6 +105,9 @@ pub struct Settings {
     pub sidecar_exclude: Vec<String>,
     /// Exclude common patient-identifying DICOM elements from the sidecar.
     pub sidecar_deidentify: bool,
+    /// Write a header-only reference DICOM (`.dcm`, without pixel data) next to each
+    /// NIfTI to serve as a metadata template when converting back to DICOM.
+    pub reference_dicom: bool,
 
     // --- runtime ----------------------------------------------------------------------
     pub on_error: OnError,
@@ -139,6 +142,7 @@ impl Default for Settings {
             sidecar_per_instance: true,
             sidecar_exclude: Vec::new(),
             sidecar_deidentify: false,
+            reference_dicom: false,
             on_error: OnError::Skip,
             threads: 0,
             log_level: LogLevel::Warning,

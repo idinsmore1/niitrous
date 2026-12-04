@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use niitrous_core::naming;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList};
 
 use crate::array::voxels_to_numpy;
 use crate::errors::to_pyerr;
@@ -68,6 +68,13 @@ pub(crate) fn read<'py>(
             .map(|vectors| vectors.iter().map(|v| v.to_vec()).collect::<Vec<_>>()),
     )?;
     out.set_item("meta", json_to_py(py, &meta)?)?;
+    out.set_item(
+        "reference_dicom",
+        volume
+            .reference_dicom
+            .as_deref()
+            .map(|bytes| PyBytes::new(py, bytes)),
+    )?;
     Ok(out)
 }
 
@@ -112,6 +119,7 @@ pub(crate) fn convert<'py>(
                 let files = PyDict::new(py);
                 files.set_item("nifti", outputs.nifti)?;
                 files.set_item("sidecar", outputs.sidecar)?;
+                files.set_item("reference_dicom", outputs.reference_dicom)?;
                 files.set_item("bval", outputs.bval)?;
                 files.set_item("bvec", outputs.bvec)?;
                 entry.set_item("outputs", files)?;

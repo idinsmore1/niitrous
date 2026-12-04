@@ -393,3 +393,56 @@ def test_convert_to_a_directory_named_like_a_file(series_dir, tmp_path):
     out.mkdir()
     [result] = nt.convert(series_dir, out)
     assert result.path == out / "7_body_ax_1.0.nii.gz"
+
+
+def test_reference_dicom_convert_and_volume_save(series_dir, tmp_path):
+    import pydicom
+
+    # Disabled by default.
+    [default_res] = nt.convert(series_dir, tmp_path / "default")
+    assert default_res.reference_dicom_path is None
+    assert not (tmp_path / "default" / "7_body_ax_1.0.dcm").exists()
+
+    # Enabled via convert(): writes <stem>.dcm next to NIfTI and JSON.
+    [res] = nt.convert(series_dir, tmp_path / "out", reference_dicom=True)
+    assert res.reference_dicom_path == tmp_path / "out" / "7_body_ax_1.0.dcm"
+    assert res.reference_dicom_path.is_file()
+
+    ds = pydicom.dcmread(res.reference_dicom_path)
+    assert ds.file_meta.TransferSyntaxUID == pydicom.uid.ExplicitVRLittleEndian
+    assert "PixelData" not in ds
+    assert ds.SeriesDescription == "Body Ax 1.0"
+    assert ds.PatientName == "Doe^Jane"
+    assert ds.Modality == "MR"
+
+    # Single-file output path matches the stem too.
+    single = tmp_path / "single" / "sub-01_T1w.nii.gz"
+    [single_res] = nt.convert(series_dir, single, reference_dicom=True)
+    assert single_res.reference_dicom_path == single.with_name("sub-01_T1w.dcm")
+    assert single_res.reference_dicom_path.is_file()
+
+    # Honors sidecar_deidentify and sidecar_exclude.
+    [deid_res] = nt.convert(
+        series_dir,
+        tmp_path / "deid",
+        reference_dicom=True,
+        sidecar_deidentify=True,
+        sidecar_exclude=["SeriesDescription"],
+    )
+    deid_ds = pydicom.dcmread(deid_res.reference_dicom_path)
+    assert "PatientName" not in deid_ds and "PatientID" not in deid_ds
+    assert "SeriesDescription" not in deid_ds
+    assert deid_ds.Modality == "MR"
+
+    # In-memory read() + Volume.save().
+    assert nt.read(series_dir).reference_dicom is None
+    vol = nt.read(series_dir, reference_dicom=True)
+    assert isinstance(vol.reference_dicom, bytes) and len(vol.reference_dicom) > 0
+    saved = vol.save(tmp_path / "vol_scan.nii.gz")
+    ref_path = saved.with_name("vol_scan.dcm")
+    assert ref_path.is_file()
+    assert pydicom.dcmread(ref_path).SeriesDescription == "Body Ax 1.0"
+
+    # Can suppress writing it on save() even if populated on Volume.
+    vol.save(tmp_path / "vol_no_ref.nii.gz", reference_dicom=False)
+    assert not (tmp_path / "vol_no_ref.dcm").exists()

@@ -18,6 +18,7 @@ pub mod config;
 pub mod dicom;
 pub mod error;
 pub mod naming;
+pub mod reference;
 pub mod result;
 pub mod sidecar;
 pub mod vendor;
@@ -185,6 +186,14 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
         &objects,
         settings,
     );
+    let reference_dicom = if settings.reference_dicom {
+        match converted.instances.first() {
+            Some(first) => Some(reference::build(&first.obj, settings)?),
+            None => None,
+        }
+    } else {
+        None
+    };
     let (bvals, bvecs) = match converted.diffusion {
         Some(diffusion) => (Some(diffusion.bvals), Some(diffusion.bvecs)),
         None => (None, None),
@@ -198,6 +207,7 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
         tr_te: converted.tr_te,
         rescale: dicom::pixels::uniform_rescale(&converted.instances),
         meta,
+        reference_dicom,
     })
 }
 
@@ -283,6 +293,14 @@ pub fn write_volume(
     } else {
         None
     };
+    let reference_dicom = match &volume.reference_dicom {
+        Some(bytes) if settings.reference_dicom => {
+            let path = out_dir.join(format!("{stem}.dcm"));
+            std::fs::write(&path, bytes)?;
+            Some(path)
+        }
+        _ => None,
+    };
     let (bval, bvec) = match (&volume.bvals, &volume.bvecs) {
         (Some(bvals), Some(bvecs)) => {
             let (bval, bvec) = (
@@ -298,6 +316,7 @@ pub fn write_volume(
     Ok(Outputs {
         nifti,
         sidecar,
+        reference_dicom,
         bval,
         bvec,
     })

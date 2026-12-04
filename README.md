@@ -164,6 +164,7 @@ highest): built-in defaults, config file, `settings.override(...)`, and call arg
 | `sidecar_per_instance` | `true`      | Include header tags that vary across slices                    |
 | `sidecar_exclude`      | `[]`        | DICOM keywords or `(GGGG,EEEE)` tags to omit                   |
 | `sidecar_deidentify`   | `false`     | Strip common patient identifiers                               |
+| `reference_dicom`      | `false`     | Write a header-only reference `.dcm` (no pixel data) next to each NIfTI |
 | `on_error`             | `"skip"`    | `"skip"` failed series or `"raise"` immediately                |
 | `threads`              | `0`         | Worker threads (`0` = `nt.set_threads`, else one per CPU core) |
 | `log_level`            | `"warning"` | `off`, `error`, `warning`, `info`, or `debug`                  |

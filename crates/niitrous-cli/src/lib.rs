@@ -91,6 +91,9 @@ struct SettingOptions {
     /// Do not write JSON sidecars
     #[arg(long)]
     no_sidecar: bool,
+    /// Write a header-only reference DICOM (.dcm) alongside each NIfTI
+    #[arg(long)]
+    reference_dicom: bool,
     /// Number of worker threads (0 = one per CPU core)
     #[arg(short = 'j', long, value_name = "N")]
     threads: Option<usize>,
@@ -110,6 +113,9 @@ impl SettingOptions {
         }
         if self.no_sidecar {
             map.insert("sidecar".into(), Value::Bool(false));
+        }
+        if self.reference_dicom {
+            map.insert("reference_dicom".into(), Value::Bool(true));
         }
         if let Some(threads) = self.threads {
             map.insert("threads".into(), Value::from(threads));
@@ -527,6 +533,7 @@ mod tests {
             "RAS",
             "--lenient",
             "--no-sidecar",
+            "--reference-dicom",
             "-j",
             "4",
             "--set",
@@ -544,13 +551,15 @@ mod tests {
         assert_eq!(
             Value::Object(overrides.clone()),
             json!({
-                "orientation": "RAS", "strict": false, "sidecar": false, "threads": 4,
+                "orientation": "RAS", "strict": false, "sidecar": false,
+                "reference_dicom": true, "threads": 4,
                 "gzip_level": 1, "compression": "none", "sidecar_exclude": ["PatientName"],
             })
         );
         let settings = Settings::default().with_overrides(&overrides).unwrap();
         assert_eq!(settings.gzip_level, 1);
         assert!(!settings.strict);
+        assert!(settings.reference_dicom);
     }
 
     #[test]
