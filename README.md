@@ -458,6 +458,31 @@ Zstandard support, and `libdeflate` speeds up reading standard gzip files; both 
 from C source. Python wheels are built with all three; for the Rust crates, pass
 `--features codecs,zstd,libdeflate`.
 
+### Releasing
+
+Versions live in the root `Cargo.toml`: `workspace.package.version`, and the three
+`niitrous-*` entries under `workspace.dependencies`, which must match it. The Python
+package takes its version from there.
+
+1. Bump the version, merge to `main`, and tag the commit `vX.Y.Z`.
+2. Pushing the tag runs `.github/workflows/release.yml`: it builds wheels for Linux,
+   macOS and Windows plus a source distribution, uploads them to PyPI, and publishes
+   `niitrous-io`, `niitrous-core` and `niitrous-cli` to crates.io.
+
+Both uploads use trusted publishing, so no tokens are stored. One-time setup:
+
+- **PyPI:** add a pending publisher for `niitrous` naming this repository, the workflow
+  `release.yml` and the environment `pypi`.
+- **crates.io:** trusted publishing can only be configured for a crate that exists, so
+  publish the first version by hand, then add the repository, `release.yml` and the
+  environment `crates-io` as a trusted publisher on each crate:
+
+  ```bash
+  cargo publish -p niitrous-io -p niitrous-core -p niitrous-cli
+  ```
+
+Running the workflow by hand (without a tag) builds everything and publishes nothing.
+
 ## Compatibility
 
 ### dicom2nifti

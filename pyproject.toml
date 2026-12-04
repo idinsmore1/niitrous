@@ -8,6 +8,7 @@ description = "Fast DICOM to NIfTI conversion, written in Rust"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+authors = [{ name = "niitrous contributors" }]
 dependencies = ["numpy"]
 dynamic = ["version"]
 keywords = ["dicom", "nifti", "medical imaging"]
@@ -17,6 +18,10 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
 ]
+
+[project.urls]
+Repository = "https://github.com/idinsmore1/niitrous"
+Issues = "https://github.com/idinsmore1/niitrous/issues"
 
 [project.optional-dependencies]
 nibabel = ["nibabel"]

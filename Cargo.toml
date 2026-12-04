@@ -10,11 +10,16 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT"
 description = "Fast DICOM to NIfTI conversion"
+repository = "https://github.com/idinsmore1/niitrous"
+readme = "README.md"
+keywords = ["dicom", "nifti", "neuroimaging", "medical-imaging"]
+categories = ["science", "multimedia::images"]
 
 [workspace.dependencies]
-niitrous-io = { path = "crates/niitrous-io" }
-niitrous-core = { path = "crates/niitrous-core" }
-niitrous-cli = { path = "crates/niitrous-cli" }
+# The versions are what crates.io resolves; keep them equal to `workspace.package`.
+niitrous-io = { path = "crates/niitrous-io", version = "0.1.0" }
+niitrous-core = { path = "crates/niitrous-core", version = "0.1.0" }
+niitrous-cli = { path = "crates/niitrous-cli", version = "0.1.0" }
 
 bzip2 = "0.6"
 bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }

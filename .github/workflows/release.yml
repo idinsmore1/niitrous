@@ -1,0 +1,104 @@
+name: Release
+
+# Push a tag `vX.Y.Z` that matches the workspace version to publish to PyPI and
+# crates.io. Run it by hand to build the wheels without publishing anything.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the workspace version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "niitrous-io") | .version')
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, workspace $version"; exit 1; }
+
+  wheels:
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64 }
+          - { os: macos-latest, target: aarch64 }
+          - { os: macos-latest, target: x86_64 }
+          - { os: windows-latest, target: x64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          manylinux: auto
+          # The manylinux image is RHEL-like, so CMake installs CharLS into `lib64`,
+          # but charls-sys only looks in `lib`. Configure runs get `lib` instead.
+          before-script-linux: |
+            printf '#!/bin/sh\ncase "$1" in --build|--install|-E|--version) exec cmake "$@";; esac\nexec cmake -DCMAKE_INSTALL_LIBDIR=lib "$@"\n' > /usr/local/bin/cmake-libdir
+            chmod +x /usr/local/bin/cmake-libdir
+            export CMAKE=/usr/local/bin/cmake-libdir
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}-${{ matrix.target }}
+          path: dist
+
+  sdist:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-sdist
+          path: dist
+
+  # PyPI trusted publishing: no token. Register this workflow and the `pypi`
+  # environment as a (pending) publisher for the project on pypi.org first.
+  pypi:
+    if: github.ref_type == 'tag'
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+      - uses: astral-sh/setup-uv@v6
+      # With `id-token: write`, uv gets a short-lived PyPI token by itself.
+      - run: uv publish dist/*
+
+  # crates.io trusted publishing. It can only be set up for crates that exist, so
+  # the first version of each crate is published by hand (see the README).
+  crates:
+    if: github.ref_type == 'tag'
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      # In dependency order; cargo waits for each to be available before the next.
+      - run: cargo publish -p niitrous-io -p niitrous-core -p niitrous-cli
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
