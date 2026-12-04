@@ -1,0 +1,19 @@
+# Rust
+target/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+*.egg-info/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Reference implementation: its own git checkout of icometrix/dicom2nifti
+# (source + 142 MB of test data). Clone it here to run parity tests and benchmarks.
+legacy/
+
+.DS_Store

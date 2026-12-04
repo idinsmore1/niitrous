@@ -1,0 +1,116 @@
+"""The API surface: argument checking, result classes and the command line. Conversions
+themselves are in test_convert.py and test_parity.py."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import niitrous as nt
+from niitrous import compat
+from niitrous._types import Report, Series, SeriesResult, Volume
+
+
+@pytest.fixture
+def dicom_dir(tmp_path) -> Path:
+    d = tmp_path / "dicoms"
+    d.mkdir()
+    return d
+
+
+def test_version_and_codecs():
+    assert nt.__version__ == "0.1.0"
+    assert nt.HAS_CODECS is True
+
+
+@pytest.mark.parametrize("call", [
+    lambda d, o: nt.scan(d),
+    lambda d, o: nt.read(d),
+    lambda d, o: nt.convert(d, o),
+    lambda d, o: compat.dicom_series_to_nifti(d, o / "x.nii.gz"),
+])
+def test_directory_without_dicom_files(dicom_dir, tmp_path, call):
+    (dicom_dir / "notes.txt").write_text("not a DICOM file")
+    with pytest.raises(nt.DicomReadError) as raised:
+        call(dicom_dir, tmp_path / "out")
+    assert raised.value.code == "NO_DICOM_FILES_FOUND"
+
+
+def test_missing_input_is_reported_before_anything_else(tmp_path):
+    with pytest.raises(FileNotFoundError, match="nope"):
+        nt.convert(tmp_path / "nope", tmp_path / "out")
+    with pytest.raises(ValueError, match="no input"):
+        nt.scan([])
+
+
+def test_bad_options_fail_before_conversion(dicom_dir, tmp_path):
+    with pytest.raises(nt.ConfigError, match="unknown setting `reorient`"):
+        nt.convert(dicom_dir, tmp_path / "out", reorient=True)
+    with pytest.raises(nt.ConfigError, match="`output_naming`"):
+        nt.convert(dicom_dir, tmp_path / "out", naming="{series_description}")
+    with pytest.raises(nt.ConfigError, match="`orientation`"):
+        nt.read(dicom_dir, orientation="sideways")
+
+
+def test_exception_hierarchy():
+    for cls in (nt.ValidationError, nt.DicomReadError, nt.UnsupportedError, nt.ConfigError):
+        assert issubclass(cls, nt.NiitrousError)
+    e = nt.ValidationError("msg", "SLICE_INCREMENT_INCONSISTENT", "validate_slice_increment", ["a.dcm"])
+    assert (e.code, e.setting, e.files) == (
+        "SLICE_INCREMENT_INCONSISTENT", "validate_slice_increment", [Path("a.dcm")],
+    )
+
+
+def _series(uid: str = "1.2.3") -> Series:
+    return Series._from_core({
+        "uid": uid, "number": 4, "description": "Body Ax 1.0",
+        "description_normalized": "body_ax_1.0", "protocol_name": None, "sequence_name": None,
+        "modality": "CT", "vendor": "generic", "shape": [2, 2, 2], "files": ["a.dcm", "b.dcm"],
+    })
+
+
+def test_series():
+    s = _series()
+    assert s.n_files == 2 and s.shape == (2, 2, 2) and s.files[0] == Path("a.dcm")
+    assert "files" not in repr(s)
+
+
+def test_report():
+    ok = SeriesResult(_series("1"), path=Path("out/1.nii.gz"))
+    bad = SeriesResult(_series("2"), error=nt.ValidationError("too few", "TOO_FEW_SLICES/LOCALIZER"))
+    report = Report([ok, bad])
+    assert len(report) == 2 and report[0] is ok and list(report) == [ok, bad]
+    assert not report.ok and report.paths == [Path("out/1.nii.gz")]
+    assert list(report.succeeded) == [ok] and list(report.failed) == [bad]
+    assert repr(report) == "<Report: 1 converted, 1 failed>"
+    with pytest.raises(nt.ValidationError, match="too few"):
+        report.raise_for_errors()
+    with pytest.raises(nt.NiitrousError, match="2 of 3 series failed"):
+        Report([ok, bad, bad]).raise_for_errors()
+    assert report.succeeded.raise_for_errors().ok
+
+
+def test_volume_to_nibabel():
+    pytest.importorskip("nibabel")
+    volume = Volume(data=np.zeros((2, 3, 4), dtype=np.int16), affine=np.eye(4))
+    image = volume.to_nibabel()
+    assert volume.shape == (2, 3, 4) and image.shape == (2, 3, 4)
+    assert np.array_equal(image.affine, np.eye(4))
+
+
+def test_cli(settings_file, capfd):
+    from niitrous.cli import main
+
+    assert main(["config", "path"]) == 0
+    assert capfd.readouterr().out.strip() == str(settings_file)
+    assert main(["config", "init"]) == 0 and settings_file.exists()
+    assert main(["config", "init"]) == 1
+    assert "already exists" in capfd.readouterr().err
+    assert main(["config", "show"]) == 0
+    assert '"orientation": "LAS"' in capfd.readouterr().out
+    assert main(["convert", "in"]) == 2
+    assert main(["scan", "in", "--set", "nope=1"]) == 1
+    assert "unknown setting `nope`" in capfd.readouterr().err
+    assert main(["--version"]) == 0

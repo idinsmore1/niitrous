@@ -1,0 +1,25 @@
+[package]
+name = "niitrous-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command-line interface for niitrous"
+
+[features]
+codecs = ["niitrous-core/codecs"]
+
+[lib]
+name = "niitrous_cli"
+
+[[bin]]
+name = "niitrous"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+niitrous-core.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

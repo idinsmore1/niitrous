@@ -1,0 +1,29 @@
+[package]
+name = "niitrous-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Python bindings for niitrous"
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+# Built and tested through maturin + pytest, not `cargo test`.
+test = false
+doctest = false
+
+[features]
+codecs = ["niitrous-core/codecs", "niitrous-cli/codecs"]
+
+[dependencies]
+niitrous-cli.workspace = true
+niitrous-core.workspace = true
+# For handing voxel data to Python without a copy, once `read` is implemented.
+numpy.workspace = true
+pyo3.workspace = true
+serde_json.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

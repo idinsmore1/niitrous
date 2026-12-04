@@ -1,0 +1,214 @@
+# niitrous
+
+Fast DICOM to NIfTI conversion: a Rust rewrite of
+[dicom2nifti](https://github.com/icometrix/dicom2nifti) with a Python API.
+
+> **Status: anatomical series convert.** Classic and enhanced (multiframe) series from
+> every vendor go through the vendor-neutral path, including compressed and colour
+> images, and match dicom2nifti voxel for voxel on its test data. The vendor-specific
+> 4D layouts (Siemens mosaic, GE/Siemens/Philips fMRI and DTI) and resampling are
+> detected and reported as `NotImplementedError`. See
+> [Porting checklist](#porting-checklist).
+
+## Python API
+
+```python
+import niitrous as nt
+
+for series in nt.scan("study/"):            # list series; headers only
+    print(series.number, series.description_normalized, series.vendor, series.n_files)
+
+volume = nt.read("study/t1/")               # one series, in memory
+volume.data, volume.affine, volume.meta     # numpy array, 4x4 affine, all DICOM headers
+volume.save("t1.nii.gz")                    # NIfTI plus t1.json sidecar
+
+report = nt.convert("study/", "out/", orientation="RAS", strict=False)
+for result in report.failed:
+    print(result.series.uid, result.error)
+```
+
+- `src` can be a directory, a file, or a list of either. Inputs are read in place.
+- Any setting can be passed to a call as a keyword argument, or applied to a block with
+  `with nt.settings.override(...)`. There is no global state to toggle.
+- `convert` never hides failures: each series gets a result with `.ok`, `.path` and
+  `.error`. Errors carry the dicom2nifti code (`.code`) and name the setting that
+  relaxes the check (`.setting`).
+- `convert(..., progress=True)` prints a counter; pass a function to get
+  `progress(done, total)` calls instead.
+- `niitrous.compat` has `dicom_series_to_nifti` and `convert_directory` with
+  dicom2nifti's signatures, for migrating scripts by changing one import.
+
+## Settings
+
+Defaults live in `~/.config/niitrous/settings.json` (or `$NIITROUS_CONFIG`, or
+`$XDG_CONFIG_HOME/niitrous/settings.json`). Create it with every setting listed:
+
+```bash
+niitrous config init
+```
+
+The file may hold only the settings you want to change. Precedence: built-in defaults,
+then the file, then `settings.override(...)`, then arguments to the call.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `strict` | `true` | `false` turns off every `validate_*` check |
+| `validate_slicecount` | `true` | reject series with fewer than 4 slices |
+| `validate_orientation` | `true` | require all slices to be parallel |
+| `validate_orthogonal` | `true` | reject gantry-tilted volumes |
+| `validate_slice_increment` | `true` | require constant slice spacing |
+| `validate_instance_number` | `false` | require instance numbers to follow position |
+| `validate_multiframe_implicit` | `true` | reject implicit-VR enhanced DICOM |
+| `read_force` | `false` | read files that lack a DICOM preamble |
+| `orientation` | `"LAS"` | `"LAS"`, `"RAS"` or `"native"` (as acquired) |
+| `resample` | `false` | resample gantry-tilted volumes to an orthogonal grid |
+| `resample_padding` | `0` | fill value for resampled voxels outside the volume |
+| `resample_spline_order` | `0` | 0 nearest, 1 linear, 3 cubic |
+| `compression` | `"gzip"` | `"gzip"` (`.nii.gz`) or `"none"` (`.nii`) |
+| `gzip_level` | `6` | 1 (fastest) to 9 (smallest) |
+| `output_naming` | `"{series_number}_{series_description_normalized}"` | file name template |
+| `sidecar` | `true` | write a JSON sidecar next to each NIfTI |
+| `sidecar_per_instance` | `true` | include headers that differ between slices |
+| `sidecar_exclude` | `[]` | keywords or `(GGGG,EEEE)` tags to leave out |
+| `sidecar_deidentify` | `false` | leave out the common patient identifiers |
+| `on_error` | `"skip"` | `"skip"` a failed series, or `"raise"` |
+| `threads` | `0` | worker threads; 0 is one per core |
+| `log_level` | `"warning"` | `off`, `error`, `warning`, `info`, `debug` |
+
+Naming placeholders: `series_number`, `series_description_normalized`,
+`series_description_legacy`, `series_uid`, `protocol_name`, `sequence_name`, `modality`.
+
+### File names
+
+`series_description_normalized` is the series description with spaces turned into
+underscores, accents stripped, lower-cased and punctuation removed, as dicom2nifti
+did, except that periods are kept: `Body Ax 1.0` gives `body_ax_1.0` (dicom2nifti:
+`body_ax_10`). It is also available as `nt.normalize_name()`.
+
+### Sidecar
+
+```json
+{
+  "niitrous": { "version": "0.1.0", "vendor": "siemens", "orientation": "LAS", "shape": [256, 256, 180], "n_files": 180, "source": "study/t1" },
+  "series_description_normalized": "body_ax_1.0",
+  "dicom": { "SeriesDescription": "Body Ax 1.0", "(0019,100C)": 1000 },
+  "dicom_per_instance": { "InstanceNumber": [1, 2, 3] }
+}
+```
+
+`dicom` holds every header element that is identical across the series, and
+`dicom_per_instance` those that vary, one entry per slice in order of slice position.
+Pixel data is left out, and large binary elements are summarized. The same content is
+on `Volume.meta`.
+
+The sidecar contains patient identifiers unless you remove them. `sidecar_deidentify`
+drops the common direct identifiers (name, ID, birth date, physicians, institution);
+it is not a full DICOM PS3.15 de-identification, and dates, UIDs and private elements
+remain.
+
+## Command line
+
+```bash
+niitrous scan study/
+```
+
+```bash
+niitrous convert study/ out/ --orientation RAS --set gzip_level=1
+```
+
+```bash
+niitrous config show
+```
+
+## Development
+
+Needs a Rust toolchain and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync
+```
+
+builds the extension into `.venv` and installs the dev tools. Then:
+
+```bash
+uv run pytest
+```
+
+```bash
+cargo test
+```
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+Layout:
+
+| Path | What |
+|---|---|
+| `crates/niitrous-core` | the engine; pure Rust |
+| `crates/niitrous-cli` | the `niitrous` command (library + binary) |
+| `crates/niitrous-py` | PyO3 extension module `niitrous._core` |
+| `python/niitrous` | the Python package: public API, result and exception classes |
+| `tests` | pytest suite, including parity tests against dicom2nifti's ground truth |
+| `bench` | timing against dicom2nifti |
+| `legacy/dicom2nifti` | reference implementation and test data; not tracked in git |
+
+Parity tests and benchmarks need the reference checkout:
+
+```bash
+git clone https://github.com/icometrix/dicom2nifti legacy/dicom2nifti
+```
+
+The parity tests compare against the stored ground-truth files, and against dicom2nifti
+itself when it is installed. That, and the benchmark, need the `bench` group:
+
+```bash
+uv sync --group bench
+```
+
+```bash
+uv run python bench/bench_vs_legacy.py --synthetic 300
+```
+
+On an 18-core Mac, the test series (a few slices each) convert 2 to 7 times faster than
+with dicom2nifti, and a 300-slice 512x512 series about 9 times faster (0.17 s against
+1.65 s). Most of the remaining time is gzip, which runs on all cores.
+
+The `codecs` cargo feature adds JPEG 2000 (OpenJPEG) and JPEG-LS (CharLS) decoding;
+both are C/C++ libraries built from source, so it needs a C++ compiler. Python wheels are built with it; for the Rust crates pass `--features codecs`.
+
+## Porting checklist
+
+Each Rust module's doc comment lists the dicom2nifti functions it replaces.
+
+| dicom2nifti | niitrous-core | Status |
+|---|---|---|
+| `settings.py` | `config.rs` | done |
+| `convert_dir._remove_accents` | `naming.rs` | done |
+| `exceptions.py` | `error.rs` | done |
+| (new) JSON sidecar | `sidecar.rs` | done |
+| `common.py` reading, `convert_dir.py` grouping | `dicom/read.rs` | done |
+| `common.py` pixel decoding and rescaling | `dicom/pixels.rs` | done |
+| `common.py` sorting, affine | `dicom/sort.rs` | done |
+| `common.py` validation | `dicom/validate.rs` | done |
+| `convert_generic.py` | `vendor/generic.rs` | done, except resampling of inconsistent slice spacing |
+| `image_reorientation.py`, `image_volume.py` | `nifti/reorient.rs` | done |
+| nibabel writing | `nifti/write.rs`, `nifti/gzip.rs` | done; bval/bvec to do |
+| `convert_siemens.py` | `vendor/siemens.rs` | to do: mosaic, 4D, DTI (anatomical uses generic) |
+| `convert_ge.py` | `vendor/ge.rs` | to do: 4D, DTI (anatomical uses generic) |
+| `convert_philips.py` | `vendor/philips.rs` | to do: 4D, DTI (anatomical uses generic) |
+| `convert_hitachi.py` | `vendor/hitachi.rs` | done (anatomical only, as in dicom2nifti) |
+| `resample.py` | `resample.rs` | to do |
+
+Each entry in `NOT_PORTED` in `tests/test_parity.py` is an expected failure; taking one
+out is the acceptance test for porting that kind of series.
+
+Known differences from dicom2nifti:
+
+- Enhanced Philips anatomical series come out 3D, not 4D with a time axis of length one.
+- gzip output is written at level 6 (nibabel: 1), so files are smaller.
+
+## License
+
+MIT. niitrous is derived from dicom2nifti, © icometrix NV, also MIT.

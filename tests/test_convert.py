@@ -1,0 +1,219 @@
+"""End-to-end conversion of a small synthetic series whose voxels and geometry are known."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+import niitrous as nt
+from conftest import write_series
+from niitrous import compat
+
+pytest.importorskip("pydicom")
+
+SLICES, ROWS, COLUMNS = 5, 6, 4
+
+
+def expected_native() -> np.ndarray:
+    pixels = np.arange(SLICES * ROWS * COLUMNS, dtype=np.uint16).reshape(SLICES, ROWS, COLUMNS)
+    return pixels.transpose(2, 1, 0)  # (x, y, z)
+
+
+# DICOM positions are LPS; NIfTI is RAS, so x and y change sign.
+NATIVE_AFFINE = np.array([
+    [-0.5, 0, 0, -10],
+    [0, -0.75, 0, -20],
+    [0, 0, 2, 30],
+    [0, 0, 0, 1],
+])
+
+
+def test_scan(series_dir):
+    [series] = nt.scan(series_dir)
+    assert series.description == "Body Ax 1.0"
+    assert series.description_normalized == "body_ax_1.0"
+    assert (series.number, series.modality, series.vendor) == (7, "MR", "generic")
+    assert series.shape == (COLUMNS, ROWS, SLICES)
+    assert series.n_files == SLICES
+
+
+def test_read_native(series_dir):
+    volume = nt.read(series_dir, orientation="native")
+    assert volume.data.dtype == np.uint16
+    assert np.array_equal(volume.data, expected_native())
+    assert np.allclose(volume.affine, NATIVE_AFFINE)
+    assert volume.tr_te == (2000.0, 30.0)
+    assert repr(volume) == "Volume(shape=(4, 6, 5), dtype=uint16)"
+
+
+def test_read_reoriented(series_dir):
+    # Native is already left-to-right in x; LAS needs y flipped, RAS x as well.
+    las = nt.read(series_dir)
+    assert np.array_equal(las.data, expected_native()[:, ::-1, :])
+    assert np.allclose(las.affine, [
+        [-0.5, 0, 0, -10],
+        [0, 0.75, 0, -20 - 0.75 * (ROWS - 1)],
+        [0, 0, 2, 30],
+        [0, 0, 0, 1],
+    ])
+    ras = nt.read(series_dir, orientation="RAS")
+    assert np.array_equal(ras.data, expected_native()[::-1, ::-1, :])
+    assert np.allclose(np.diag(ras.affine), [0.5, 0.75, 2, 1])
+    assert np.allclose(ras.affine[:3, 3], [-10 - 0.5 * (COLUMNS - 1), -20 - 0.75 * (ROWS - 1), 30])
+
+
+def test_rescale_gives_floats(tmp_path):
+    pixels = write_series(tmp_path / "d", rescale=(0.5, -10.0))
+    volume = nt.read(tmp_path / "d", orientation="native")
+    assert volume.data.dtype == np.float64
+    assert np.array_equal(volume.data, pixels.transpose(2, 1, 0) * 0.5 - 10.0)
+
+
+def test_too_few_slices(tmp_path):
+    write_series(tmp_path / "d", slices=3)
+    with pytest.raises(nt.ValidationError) as raised:
+        nt.read(tmp_path / "d")
+    error = raised.value
+    assert error.code == "TOO_FEW_SLICES/LOCALIZER"
+    assert error.setting == "validate_slicecount"
+    assert "validate_slicecount" in str(error) and len(error.files) == 3
+    assert nt.read(tmp_path / "d", validate_slicecount=False).shape == (COLUMNS, ROWS, 3)
+    assert nt.read(tmp_path / "d", strict=False).shape == (COLUMNS, ROWS, 3)
+
+
+def test_missing_slice(tmp_path):
+    write_series(tmp_path / "d", slices=6, skip_slice=3)
+    with pytest.raises(nt.ValidationError) as raised:
+        nt.read(tmp_path / "d")
+    assert raised.value.code == "SLICE_INCREMENT_INCONSISTENT"
+    assert raised.value.setting == "validate_slice_increment"
+
+
+def test_several_series_need_a_choice(tmp_path):
+    write_series(tmp_path / "a", uid="1.2.826.0.1.3680043.8.498.1")
+    write_series(tmp_path / "b", uid="1.2.826.0.1.3680043.8.498.2", description="Sag T2")
+    series = nt.scan(tmp_path)
+    assert sorted(s.description_normalized for s in series) == ["body_ax_1.0", "sag_t2"]
+    with pytest.raises(nt.UnsupportedError, match="choose one with `series`"):
+        nt.read(tmp_path)
+    assert nt.read(tmp_path, series=series[0]).shape == (COLUMNS, ROWS, SLICES)
+    assert nt.read(tmp_path, series=series[1].uid).shape == (COLUMNS, ROWS, SLICES)
+    assert series[0].read().shape == (COLUMNS, ROWS, SLICES)
+
+
+def test_convert_writes_nifti_and_sidecar(series_dir, tmp_path):
+    nibabel = pytest.importorskip("nibabel")
+    calls = []
+    report = nt.convert(series_dir, tmp_path / "out", progress=lambda *a: calls.append(a))
+    assert report.ok and len(report) == 1 and calls == [(1, 1)]
+    [result] = report
+    assert result.path == tmp_path / "out" / "7_body_ax_1.0.nii.gz"
+    assert result.sidecar_path == tmp_path / "out" / "7_body_ax_1.0.json"
+
+    image = nibabel.load(result.path)
+    assert np.array_equal(np.asanyarray(image.dataobj), expected_native()[:, ::-1, :])
+    assert image.header["pixdim"][4] == 2.0  # TR, in seconds
+    assert image.header["sform_code"] == 2
+
+    sidecar = json.loads(result.sidecar_path.read_text())
+    assert sidecar["series_description_normalized"] == "body_ax_1.0"
+    assert sidecar["niitrous"]["orientation"] == "LAS"
+    assert sidecar["niitrous"]["shape"] == [COLUMNS, ROWS, SLICES]
+    assert sidecar["niitrous"]["n_files"] == SLICES
+    # Constant headers once, varying ones as a list in slice order.
+    assert sidecar["dicom"]["SeriesDescription"] == "Body Ax 1.0"
+    assert sidecar["dicom"]["PatientName"] == "Doe^Jane"
+    assert sidecar["dicom"]["PixelSpacing"] == [0.75, 0.5]
+    assert sidecar["dicom_per_instance"]["InstanceNumber"] == [1, 2, 3, 4, 5]
+    assert sidecar["dicom_per_instance"]["ImagePositionPatient"][4] == [10.0, 20.0, 38.0]
+    assert "PixelData" not in sidecar["dicom"] and "PixelData" not in sidecar["dicom_per_instance"]
+
+
+def test_convert_options(series_dir, tmp_path):
+    report = nt.convert(
+        series_dir,
+        tmp_path / "out",
+        naming="{modality}_{series_uid}",
+        compression="none",
+        sidecar_deidentify=True,
+        sidecar_exclude=["Manufacturer"],
+        sidecar_per_instance=False,
+    )
+    [result] = report
+    assert result.path.name == "mr_1.2.826.0.1.3680043.8.498.1.nii"
+    sidecar = json.loads(result.sidecar_path.read_text())
+    assert "PatientName" not in sidecar["dicom"] and "PatientID" not in sidecar["dicom"]
+    assert "Manufacturer" not in sidecar["dicom"]
+    assert "dicom_per_instance" not in sidecar
+
+    [bare] = nt.convert(series_dir, tmp_path / "bare", sidecar=False)
+    assert bare.sidecar_path is None
+    assert [p.name for p in (tmp_path / "bare").iterdir()] == ["7_body_ax_1.0.nii.gz"]
+
+
+def test_convert_reports_failures_per_series(tmp_path):
+    write_series(tmp_path / "in" / "good")
+    write_series(tmp_path / "in" / "bad", uid="1.2.826.0.1.3680043.8.498.2", slices=2, description="Scout")
+    report = nt.convert(tmp_path / "in", tmp_path / "out")
+    assert not report.ok and len(report.succeeded) == 1 and len(report.failed) == 1
+    assert isinstance(report.failed[0].error, nt.ValidationError)
+    assert report.failed[0].path is None
+    assert report.paths == [tmp_path / "out" / "7_body_ax_1.0.nii.gz"]
+    with pytest.raises(nt.ValidationError):
+        report.raise_for_errors()
+    with pytest.raises(nt.ValidationError):
+        nt.convert(tmp_path / "in", tmp_path / "out2", on_error="raise")
+
+
+def test_same_name_series_do_not_overwrite_each_other(tmp_path):
+    write_series(tmp_path / "in" / "a")
+    write_series(tmp_path / "in" / "b", uid="1.2.826.0.1.3680043.8.498.2")
+    report = nt.convert(tmp_path / "in", tmp_path / "out", sidecar=False)
+    assert sorted(p.name for p in report.paths) == [
+        "7_body_ax_1.0.nii.gz",
+        "7_body_ax_1.0_2.nii.gz",
+    ]
+
+
+def test_progress_errors_propagate(series_dir, tmp_path):
+    def boom(done, total):
+        raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError, match="stop"):
+        nt.convert(series_dir, tmp_path / "out", progress=boom)
+
+
+def test_volume_save_round_trip(series_dir, tmp_path):
+    nibabel = pytest.importorskip("nibabel")
+    volume = nt.read(series_dir)
+    path = volume.save(tmp_path / "saved")
+    assert path == tmp_path / "saved.nii.gz"
+    assert json.loads((tmp_path / "saved.json").read_text()) == volume.meta
+    image = nibabel.load(path)
+    assert np.array_equal(np.asanyarray(image.dataobj), volume.data)
+    assert np.allclose(image.affine, volume.affine)
+
+    plain = volume.save(tmp_path / "plain.nii", sidecar=False)
+    assert plain.read_bytes()[:4] == (348).to_bytes(4, "little")
+    assert not (tmp_path / "plain.json").exists()
+
+    # A volume built by hand, in C order and a different dtype, saves too.
+    made = nt.Volume(data=np.arange(24, dtype=np.float32).reshape(2, 3, 4), affine=np.eye(4))
+    loaded = nibabel.load(made.save(tmp_path / "made.nii.gz"))
+    assert np.array_equal(np.asanyarray(loaded.dataobj), made.data)
+    with pytest.raises(TypeError, match="complex"):
+        nt.Volume(data=np.zeros((2, 2, 2), dtype=complex), affine=np.eye(4)).save(tmp_path / "c")
+
+
+def test_compat(series_dir, tmp_path):
+    pytest.importorskip("nibabel")
+    result = compat.dicom_series_to_nifti(series_dir, tmp_path / "x.nii.gz", reorient_nifti=False)
+    assert result["NII_FILE"] == str(tmp_path / "x.nii.gz")
+    assert np.array_equal(np.asanyarray(result["NII"].dataobj), expected_native())
+    assert not (tmp_path / "x.json").exists()
+
+    assert compat.convert_directory(series_dir, tmp_path / "out") is None
+    # dicom2nifti's file names: periods dropped.
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["7_body_ax_10.nii.gz"]

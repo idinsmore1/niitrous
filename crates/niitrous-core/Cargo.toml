@@ -1,0 +1,36 @@
+[package]
+name = "niitrous-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+
+[features]
+default = []
+# Compressed transfer syntaxes beyond the pure-Rust defaults (JPEG, RLE, deflate):
+# JPEG 2000 (OpenJPEG, C) and JPEG-LS (CharLS, C++); both are compiled from bundled
+# sources. The pure-Rust `openjp2` port is not used: it frees a null pointer on
+# dicom2nifti's own JPEG 2000 test files.
+codecs = ["dicom-pixeldata/openjpeg-sys", "dicom-pixeldata/charls"]
+
+[dependencies]
+bytemuck.workspace = true
+dicom-core.workspace = true
+dicom-dictionary-std.workspace = true
+dicom-object.workspace = true
+dicom-pixeldata.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+ndarray.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
