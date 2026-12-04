@@ -47,7 +47,9 @@ def write_synthetic(directory: Path, slices: int, content: str = "walk", series:
     """Write a synthetic 512x512 int16 axial CT series with ``slices`` slices.
 
     ``content`` may be ``"walk"`` (smooth random walk along each row with no flat
-    regions) or ``"phantom"`` (CT-like noisy tissue ellipse surrounded by constant air).
+    regions), ``"phantom"`` (CT-like noisy tissue ellipse surrounded by constant air) or
+    ``"ct"`` (the phantom as scanners store CT: unsigned, with RescaleIntercept -1024,
+    which pydicom and so dicom2nifti turn into float64).
     """
     import numpy as np
     import pydicom
@@ -68,6 +70,8 @@ def write_synthetic(directory: Path, slices: int, content: str = "walk", series:
         else:
             tissue = 40 + rng.normal(0, 12, size=(512, 512))
             pixels = np.where(body, tissue, -1000).astype(np.int16)
+            if content == "ct":
+                pixels = (pixels.astype(np.int32) + 1024).astype(np.uint16)
         meta = FileMetaDataset()
         meta.MediaStorageSOPClassUID = CTImageStorage
         meta.MediaStorageSOPInstanceUID = f"{uid}.{k + 1}"
@@ -90,7 +94,9 @@ def write_synthetic(directory: Path, slices: int, content: str = "walk", series:
         ds.PhotometricInterpretation = "MONOCHROME2"
         ds.BitsAllocated = ds.BitsStored = 16
         ds.HighBit = 15
-        ds.PixelRepresentation = 1
+        ds.PixelRepresentation = 0 if content == "ct" else 1
+        if content == "ct":
+            ds.RescaleSlope, ds.RescaleIntercept, ds.RescaleType = 1, -1024, "HU"
         ds.PixelData = pixels.tobytes()
         pydicom.dcmwrite(directory / f"{k:04d}.dcm", ds, enforce_file_format=True)
 
@@ -157,7 +163,7 @@ def sizes(repeat: int) -> None:
     import dicom2nifti
 
     with tempfile.TemporaryDirectory() as scratch:
-        for content in ("phantom", "walk"):
+        for content in ("phantom", "walk", "ct"):
             source = Path(scratch) / content
             write_synthetic(source, 300, content=content)
             rows = []
@@ -166,13 +172,13 @@ def sizes(repeat: int) -> None:
                 seconds = best_of(repeat, run)
                 with tempfile.TemporaryDirectory() as tmp:
                     run(Path(tmp))
-                    rows.append((label, (Path(tmp) / name).stat().st_size, seconds))
+                    path = Path(tmp) / name
+                    rows.append((label, path.stat().st_size, seconds, nt.load(path).dtype))
 
             def ours(out: Path, **options) -> None:
                 nt.convert(source, out / "a.nii.gz", sidecar=False, orientation="LAS", **options)
 
-            nt.convert(source, Path(scratch) / f"{content}.nii", sidecar=False)
-            raw = (Path(scratch) / f"{content}.nii").stat().st_size
+            raw = 300 * 512 * 512 * 2  # the 16-bit pixels stored in the DICOM files
             measure(
                 "dicom2nifti (level 1)",
                 lambda out: dicom2nifti.dicom_series_to_nifti(str(source), str(out / "a.nii.gz")),
@@ -181,11 +187,19 @@ def sizes(repeat: int) -> None:
             for level in (1, 6, 9):
                 label = f"niitrous, level {level}" + (" (default)" if level == 6 else "")
                 measure(label, lambda out, level=level: ours(out, gzip_level=level), "a.nii.gz")
+            if content == "ct":
+                measure(
+                    "niitrous, narrow_dtype=False",
+                    lambda out: ours(out, narrow_dtype=False),
+                    "a.nii.gz",
+                )
 
-            print(f"\n{content}, 300x512x512 int16: {raw / 1e6:.1f} MB uncompressed")
-            print(f"{'':<28} {'MB':>7} {'of raw':>7} {'ms':>9}")
-            for label, size, seconds in rows:
-                print(f"{label:<28} {size / 1e6:7.1f} {size / raw:6.1%} {seconds * 1000:9.1f}")
+            print(f"\n{content}, 300x512x512, 16-bit DICOM pixels: {raw / 1e6:.1f} MB")
+            print(f"{'':<30} {'MB':>7} {'of raw':>7} {'ms':>9}  dtype")
+            for label, size, seconds, dtype in rows:
+                print(
+                    f"{label:<30} {size / 1e6:7.1f} {size / raw:6.1%} {seconds * 1000:9.1f}  {dtype}"
+                )
 
 
 def main() -> int:

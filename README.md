@@ -271,8 +271,8 @@ uv run python bench/bench_vs_legacy.py --scaling --threads 1,2,4,8,16
 
 ### File Size & Compression Level
 
-Output `.nii.gz` size and conversion time for two synthetic 300×512×512 `int16` volumes
-(157.3 MB uncompressed) on all cores. 
+Output `.nii.gz` size and conversion time for three synthetic 300×512×512 series of
+16-bit pixels (157.3 MB uncompressed) on all cores.
 
 - **Phantom** is CT-like (noisy tissue ellipse in constant air) 
 
@@ -285,8 +285,23 @@ Output `.nii.gz` size and conversion time for two synthetic 300×512×512 `int16
 | **niitrous, level 6 (default)** | **28.0 MB (17.8%)**  | **93.1 ms**  | **51.5 MB (32.7%)** | **173.6 ms** |
 | niitrous, level 9               | 27.6 MB (17.5%)      | 186.1 ms     | 56.5 MB (35.9%)     | 271.3 ms     |
 
-At the default level, niitrous files are 4% to 14% smaller than dicom2nifti's. Level 1
-behaves differently in the two tools: niitrous uses zlib-rs, which trades compression
+- **CT** is the phantom as scanners store CT: unsigned pixels with `RescaleIntercept`
+  −1024, which dicom2nifti (via pydicom) writes as `float64`. niitrous stores it as `int16`
+  (`narrow_dtype`, on by default).
+
+| Tool & Level                    | CT Size (% raw)     | CT Time      | Output Type |
+| ------------------------------- | -------------------:| ------------:| ----------- |
+| dicom2nifti (level 1)           | 50.3 MB (32.0%)     | 2393.1 ms    | `float64`   |
+| niitrous, level 1               | 42.1 MB (26.8%)     | 103.5 ms     | `int16`     |
+| **niitrous, level 6 (default)** | **28.0 MB (17.8%)** | **129.8 ms** | `int16`     |
+| niitrous, level 9               | 27.6 MB (17.5%)     | 226.5 ms     | `int16`     |
+| niitrous, `narrow_dtype=False`  | 37.5 MB (23.8%)     | 309.3 ms     | `float64`   |
+
+"Raw" is the 16-bit pixel data in the DICOM files (157.3 MB).
+
+At the default level, niitrous files are 4% to 14% smaller than dicom2nifti's for the
+same `int16` data, and 44% smaller for rescaled CT, which dicom2nifti widens to
+`float64`. Level 1 behaves differently in the two tools: niitrous uses zlib-rs, which trades compression
 ratio for speed at level 1 and produces ~50% larger files than standard zlib. Level 9
 takes twice as long as level 6 with little or no size savings.
 
