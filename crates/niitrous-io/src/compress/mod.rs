@@ -93,6 +93,8 @@ pub struct WriteOptions {
     pub gzip_indexed: bool,
     /// 1 (fastest) to 22 (smallest).
     pub zstd_level: u8,
+    /// Threads to compress and write with; 0 is the default (see [`crate::pool`]).
+    pub threads: usize,
 }
 
 impl Default for WriteOptions {
@@ -102,6 +104,7 @@ impl Default for WriteOptions {
             gzip_level: 6,
             gzip_indexed: true,
             zstd_level: 3,
+            threads: 0,
         }
     }
 }

@@ -94,6 +94,15 @@ pub fn save_as(
     options: &WriteOptions,
     dtype: Option<DType>,
 ) -> Result<()> {
+    crate::pool::install(options.threads, || write_as(image, path, options, dtype))?
+}
+
+fn write_as(
+    image: &Image,
+    path: &Path,
+    options: &WriteOptions,
+    dtype: Option<DType>,
+) -> Result<()> {
     let parts = filename::split(path);
     let current = image.header.format();
     let format = match (parts.kind().as_str(), &image.header) {

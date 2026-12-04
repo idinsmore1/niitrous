@@ -96,11 +96,16 @@ gets told from its content, not its name.
 - **Orientation.** `niitrous.orient` has nibabel's `io_orientation`, `aff2axcodes`,
   `axcodes2ornt`, `ornt_transform`, `apply_orientation` and `inv_ornt_aff`.
 - **Functions.** `nt.squeeze`, `nt.concat`, `nt.four_to_three`.
+- **Threads.** Reading, decompressing and writing use one thread per core.
+  `img.numpy(threads=4)`, `img.get_fdata(threads=4)` and `img.save(path, threads=4)`
+  limit one call; `nt.set_threads(4)` limits every call that does not say, DICOM
+  conversion included (`nt.set_threads(0)` undoes it, `nt.get_threads()` reports it).
 - A converted DICOM series becomes an image with `volume.to_image()`.
 
 The API is niitrous's own, not a drop-in for nibabel, though names match where that
 costs nothing. From Rust, the same is in the `niitrous-io` crate: `Image::load`,
-`ArrayProxy::read_slice`, `orient`, `funcs`.
+`ArrayProxy::read_slice`, `orient`, `funcs`; threads through
+`WriteOptions::threads`, `pool::set_threads` and `pool::install`.
 
 ## Settings
 
@@ -138,7 +143,7 @@ then the file, then `settings.override(...)`, then arguments to the call.
 | `sidecar_exclude` | `[]` | keywords or `(GGGG,EEEE)` tags to leave out |
 | `sidecar_deidentify` | `false` | leave out the common patient identifiers |
 | `on_error` | `"skip"` | `"skip"` a failed series, or `"raise"` |
-| `threads` | `0` | worker threads; 0 is one per core |
+| `threads` | `0` | worker threads; 0 is `nt.set_threads`, else one per core |
 | `log_level` | `"warning"` | `off`, `error`, `warning`, `info`, `debug` |
 
 Naming placeholders: `series_number`, `series_description_normalized`,

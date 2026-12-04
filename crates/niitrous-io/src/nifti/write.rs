@@ -147,6 +147,10 @@ pub fn header(image: &Image<'_>) -> Result<[u8; VOX_OFFSET]> {
 /// Writes a single-file NIfTI image (`.nii`, `.nii.gz`, `.nii.zst`), compressed as
 /// `options` say.
 pub fn write(path: &Path, image: &Image<'_>, options: &WriteOptions) -> Result<()> {
+    crate::pool::install(options.threads, || write_single(path, image, options))?
+}
+
+fn write_single(path: &Path, image: &Image<'_>, options: &WriteOptions) -> Result<()> {
     let (_, bitpix) = type_code(image.dtype);
     let expected = image.shape.iter().product::<usize>() * (bitpix as usize / 8);
     if image.bytes.len() != expected {

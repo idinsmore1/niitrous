@@ -260,6 +260,7 @@ impl Settings {
             gzip_level: self.gzip_level,
             gzip_indexed: self.gzip_indexed,
             zstd_level: self.zstd_level,
+            threads: self.threads,
         }
     }
 

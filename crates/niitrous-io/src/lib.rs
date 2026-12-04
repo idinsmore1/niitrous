@@ -18,6 +18,7 @@ pub mod header;
 pub mod image;
 pub mod nifti;
 pub mod orient;
+pub mod pool;
 pub mod proxy;
 pub mod resample;
 pub mod scaling;

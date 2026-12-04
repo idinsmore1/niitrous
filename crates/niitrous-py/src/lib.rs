@@ -50,6 +50,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<image::PyHeader>()?;
     m.add_class::<image::PyArrayProxy>()?;
     m.add_function(wrap_pyfunction!(image::load, m)?)?;
+    m.add_function(wrap_pyfunction!(image::set_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(image::get_threads, m)?)?;
     m.add_function(wrap_pyfunction!(orient::io_orientation, m)?)?;
     m.add_function(wrap_pyfunction!(orient::ornt_transform, m)?)?;
     m.add_function(wrap_pyfunction!(orient::ornt2axcodes, m)?)?;

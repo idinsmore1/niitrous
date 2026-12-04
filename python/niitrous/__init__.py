@@ -31,7 +31,9 @@ from ._core import (
     __version__,
     concat,
     four_to_three,
+    get_threads,
     load,
+    set_threads,
     squeeze,
 )
 from ._image import save
@@ -54,6 +56,8 @@ __all__ = [
     "squeeze",
     "concat",
     "four_to_three",
+    "set_threads",
+    "get_threads",
     "Header",
     "ArrayProxy",
     "scan",

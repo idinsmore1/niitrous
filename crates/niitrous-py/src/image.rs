@@ -371,6 +371,7 @@ fn read_proxy<'py>(
     proxy: &ArrayProxy,
     dtype: Option<&Bound<'py, PyAny>>,
     scaled: bool,
+    threads: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     let dtype = wanted_dtype(py, dtype)?;
     let name: Option<String> = match &dtype {
@@ -384,10 +385,12 @@ fn read_proxy<'py>(
         _ => None,
     };
     let data: VoxelData = py
-        .detach(|| match (scaled, direct) {
-            (false, _) => proxy.read_unscaled(),
-            (true, Some(single)) => proxy.read_float(single),
-            (true, None) => proxy.read(),
+        .detach(|| {
+            niitrous_io::pool::install(threads, || match (scaled, direct) {
+                (false, _) => proxy.read_unscaled(),
+                (true, Some(single)) => proxy.read_float(single),
+                (true, None) => proxy.read(),
+            })?
         })
         .map_err(|e| io_err(py, e))?;
     let array = voxels_to_array(py, data, proxy.shape())?;
@@ -531,7 +534,7 @@ impl PyArrayProxy {
 
     /// The stored values, without scaling.
     fn unscaled<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        read_proxy(py, &self.inner, None, false)
+        read_proxy(py, &self.inner, None, false, 0)
     }
 
     #[pyo3(signature = (dtype=None, copy=None))]
@@ -546,7 +549,7 @@ impl PyArrayProxy {
                 "an ArrayProxy has to be read from its file, which makes a copy",
             ));
         }
-        read_proxy(py, &self.inner, dtype, true)
+        read_proxy(py, &self.inner, dtype, true, 0)
     }
 
     fn __getitem__<'py>(
@@ -556,7 +559,7 @@ impl PyArrayProxy {
     ) -> PyResult<Bound<'py, PyAny>> {
         let Some(slicers) = slicers(key, self.inner.shape())? else {
             // Masks, index arrays, new axes: numpy's business, on the whole array.
-            return read_proxy(py, &self.inner, None, true)?.get_item(key);
+            return read_proxy(py, &self.inner, None, true, 0)?.get_item(key);
         };
         let (data, shape) = py
             .detach(|| self.inner.read_slice(&slicers))
@@ -808,16 +811,18 @@ impl PyImage {
     /// With `scaled` (the default) the header's scaling is applied, giving `float64`
     /// where there is one and the stored type where there is not. `dtype` asks for
     /// another type; `float32` and `float64` are produced directly from the file.
-    /// Nothing is cached: each call reads the file again.
-    #[pyo3(signature = (dtype=None, *, scaled=true))]
+    /// Nothing is cached: each call reads the file again. `threads` limits the threads
+    /// reading and decompressing (default: `niitrous.set_threads`, else all cores).
+    #[pyo3(signature = (dtype=None, *, scaled=true, threads=None))]
     fn numpy<'py>(
         &self,
         py: Python<'py>,
         dtype: Option<&Bound<'py, PyAny>>,
         scaled: bool,
+        threads: Option<usize>,
     ) -> PyResult<Bound<'py, PyAny>> {
         match &self.voxels {
-            Voxels::Lazy(proxy) => read_proxy(py, proxy, dtype, scaled),
+            Voxels::Lazy(proxy) => read_proxy(py, proxy, dtype, scaled, threads.unwrap_or(0)),
             Voxels::Array(array) => match wanted_dtype(py, dtype)? {
                 Some(dtype) => py.import("numpy")?.call_method1("asarray", (array, dtype)),
                 None => Ok(array.bind(py).clone()),
@@ -826,11 +831,12 @@ impl PyImage {
     }
 
     /// The voxels as floating point, scaled: `numpy(dtype)` for a float `dtype`.
-    #[pyo3(signature = (dtype=None))]
+    #[pyo3(signature = (dtype=None, *, threads=None))]
     fn get_fdata<'py>(
         &self,
         py: Python<'py>,
         dtype: Option<&Bound<'py, PyAny>>,
+        threads: Option<usize>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let numpy = py.import("numpy")?;
         let dtype = match wanted_dtype(py, dtype)? {
@@ -864,13 +870,15 @@ impl PyImage {
         } else {
             dtype
         };
-        self.numpy(py, Some(&dtype), true)
+        self.numpy(py, Some(&dtype), true, threads)
     }
 
     /// Reads the voxels into memory, scaled, so later access does not touch the file.
-    fn load_data(&mut self, py: Python<'_>) -> PyResult<()> {
+    #[pyo3(signature = (*, threads=None))]
+    fn load_data(&mut self, py: Python<'_>, threads: Option<usize>) -> PyResult<()> {
         if let Voxels::Lazy(proxy) = &self.voxels {
-            self.voxels = Voxels::Array(read_proxy(py, proxy, None, true)?.unbind());
+            self.voxels =
+                Voxels::Array(read_proxy(py, proxy, None, true, threads.unwrap_or(0))?.unbind());
         }
         Ok(())
     }
@@ -878,6 +886,7 @@ impl PyImage {
     /// Writes the image to `path`. The extension chooses the format (`.nii`, or `.hdr`
     /// / `.img` for a pair) and the suffix the compression (`.gz`, `.zst`, none).
     /// `options` override settings for this call (`gzip_level`, `gzip_indexed`, ...).
+    /// `threads=n` limits the threads compressing and writing.
     ///
     /// An image still in its file is copied without rescaling; an array is written in
     /// its own element type.
@@ -971,6 +980,19 @@ impl PyImage {
 }
 
 /// Reads an image. The voxels stay in the file until they are asked for.
+/// Limits the threads that image reading, decompression, writing and DICOM conversion
+/// use when a call does not say; 0 means one per core.
+#[pyfunction]
+pub(crate) fn set_threads(threads: usize) {
+    niitrous_io::pool::set_threads(threads);
+}
+
+/// The number of threads image I/O and conversion use by default.
+#[pyfunction]
+pub(crate) fn get_threads() -> usize {
+    niitrous_io::pool::effective_threads(0)
+}
+
 #[pyfunction]
 pub(crate) fn load(py: Python<'_>, path: PathBuf) -> PyResult<PyImage> {
     let image = py

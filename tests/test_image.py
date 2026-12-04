@@ -429,3 +429,23 @@ def test_save_dtype_without_scaling(tmp_path):
     assert np.array_equal(np.asarray(nibabel.load(again).dataobj), whole)
     with pytest.raises(nt.UnsupportedError):
         nt.Image(np.zeros((2, 2, 2), np.complex64), np.eye(4)).save(tmp_path / "c.nii", dtype="int16")
+
+
+def test_thread_limits(tmp_path):
+    data = np.arange(64 * 64 * 32, dtype=np.int16).reshape(64, 64, 32)
+    image = nt.Image(data, np.eye(4))
+    default = nt.get_threads()
+    assert default >= 1
+    for threads in (1, 3):
+        path = tmp_path / f"t{threads}.nii.gz"
+        image.save(path, threads=threads)
+        loaded = nt.load(path)
+        assert np.array_equal(loaded.numpy(threads=threads), data)
+        assert np.array_equal(loaded.get_fdata(threads=threads), data)
+    try:
+        nt.set_threads(2)
+        assert nt.get_threads() == 2
+        assert np.array_equal(nt.load(tmp_path / "t1.nii.gz").numpy(), data)
+    finally:
+        nt.set_threads(0)
+    assert nt.get_threads() == default

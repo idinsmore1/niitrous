@@ -41,16 +41,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Whether this build can decode JPEG 2000 and JPEG-LS (the `codecs` feature).
 pub const HAS_CODECS: bool = cfg!(feature = "codecs");
 
-/// Runs `work` on a pool of `threads` workers, or on the shared pool when `threads` is 0.
+/// Runs `work` on `threads` workers; 0 is the process default
+/// ([`niitrous_io::pool::set_threads`], else one per core).
 fn in_pool<T: Send>(threads: usize, work: impl FnOnce() -> T + Send) -> Result<T> {
-    if threads == 0 {
-        return Ok(work());
-    }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
-        .map_err(|e| Error::Config(format!("cannot start {threads} threads: {e}")))?;
-    Ok(pool.install(work))
+    niitrous_io::pool::install(threads, work).map_err(|e| Error::Config(e.to_string()))
 }
 
 fn no_dicom_files(sources: &[PathBuf]) -> Error {

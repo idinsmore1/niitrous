@@ -15,5 +15,6 @@ def save(image: Image, path: str | os.PathLike[str], *, dtype: Any = None, **opt
     """Write ``image`` to ``path`` and return the path. Same as ``image.save(path)``.
 
     ``dtype`` stores the voxels as another element type, scaled if they do not fit.
+    ``threads=n`` limits the threads compressing and writing.
     """
     return Path(image.save(os.fspath(path), dtype=dtype, **options))
