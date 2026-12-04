@@ -9,9 +9,9 @@
 //! - [`convert`] converts every series and writes NIfTI files and sidecars.
 //!
 //! Status: classic and enhanced series convert through the vendor-neutral path, which
-//! covers anatomical data from every vendor. The vendor-specific 4D layouts (Siemens
-//! mosaic, GE/Siemens/Philips fMRI and DTI) and resampling are detected and reported as
-//! [`Error::NotImplemented`].
+//! covers anatomical data from every vendor, and Siemens mosaic, 4D and diffusion series
+//! through their own. The GE and Philips 4D layouts (fMRI, DTI) and resampling are
+//! detected and reported as [`Error::NotImplemented`].
 
 pub mod config;
 pub mod dicom;
@@ -161,12 +161,16 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
         &objects,
         settings,
     );
+    let (bvals, bvecs) = match converted.diffusion {
+        Some(diffusion) => (Some(diffusion.bvals), Some(diffusion.bvecs)),
+        None => (None, None),
+    };
     Ok(Volume {
         data,
         shape,
         affine,
-        bvals: None,
-        bvecs: None,
+        bvals,
+        bvecs,
         tr_te: converted.tr_te,
         meta,
     })
@@ -215,7 +219,8 @@ pub fn read(sources: &[PathBuf], series_uid: Option<&str>, settings: &Settings) 
     })?
 }
 
-/// Writes a volume as `<stem><extension>` in `out_dir`, with its sidecar if enabled.
+/// Writes a volume as `<stem><extension>` in `out_dir`, with its sidecar if enabled and,
+/// for diffusion data, `<stem>.bval` and `<stem>.bvec`.
 pub fn write_volume(
     volume: &Volume,
     out_dir: &Path,
@@ -240,11 +245,23 @@ pub fn write_volume(
     } else {
         None
     };
+    let (bval, bvec) = match (&volume.bvals, &volume.bvecs) {
+        (Some(bvals), Some(bvecs)) => {
+            let (bval, bvec) = (
+                out_dir.join(format!("{stem}.bval")),
+                out_dir.join(format!("{stem}.bvec")),
+            );
+            nifti::write::write_bval(&bval, bvals)?;
+            nifti::write::write_bvec(&bvec, bvecs)?;
+            (Some(bval), Some(bvec))
+        }
+        _ => (None, None),
+    };
     Ok(Outputs {
         nifti,
         sidecar,
-        bval: None,
-        bvec: None,
+        bval,
+        bvec,
     })
 }
 

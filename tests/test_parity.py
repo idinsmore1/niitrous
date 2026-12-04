@@ -22,9 +22,10 @@ from conftest import LEGACY_DATA, parity_cases
 
 nibabel = pytest.importorskip("nibabel")
 
-#: Still to port: the vendor-specific 4D layouts, and resampling (which the one
+#: Still to port: the GE and Philips 4D layouts, and resampling (which the one
 #: sliceincrement case with a ground truth needs).
-NOT_PORTED = ("/dti", "/fmri", "/sliceincrement/002")
+NOT_PORTED = ("ge/dti", "ge/fmri", "philips/dti", "philips/fmri", "philips_enhanced/dti",
+              "philips_enhanced/fmri", "failing/sliceincrement/002")
 
 #: Stored ground truth that current dicom2nifti no longer reproduces.
 STALE = {
@@ -51,7 +52,7 @@ def _params():
     for dicom_dir, truth in parity_cases():
         name = dicom_dir.relative_to(LEGACY_DATA).as_posix()
         marks = []
-        if any(part in f"/{name}" for part in NOT_PORTED):
+        if name.startswith(NOT_PORTED):
             marks.append(pytest.mark.xfail(raises=NotImplementedError, reason="not ported yet"))
         yield pytest.param(name, dicom_dir, truth, id=name, marks=marks)
 
@@ -71,6 +72,17 @@ def _assert_same(volume: nt.Volume, image) -> None:
     assert np.allclose(volume.affine, image.affine, atol=1e-4)
 
 
+def _assert_same_diffusion(volume: nt.Volume, bvals, bvecs) -> None:
+    """``bvals`` and ``bvecs`` (shape ``(n, 3)``) are the reference; None if there is none."""
+    if bvals is None:
+        assert volume.bvals is None and volume.bvecs is None
+        return
+    assert volume.bvals is not None and volume.bvecs is not None
+    assert volume.bvecs.shape == (volume.shape[3], 3)
+    assert np.allclose(volume.bvals, bvals)
+    assert np.allclose(volume.bvecs, bvecs)
+
+
 @pytest.mark.parametrize("orientation", ["native", "LAS"])
 @pytest.mark.parametrize(("name", "dicom_dir", "truth"), CASES)
 def test_ground_truth(name, dicom_dir, truth, orientation):
@@ -82,6 +94,13 @@ def test_ground_truth(name, dicom_dir, truth, orientation):
     if (name, orientation) in STALE:
         pytest.skip("stored ground truth is out of date; see test_live_dicom2nifti")
     _assert_same(volume, nibabel.load(truth))
+    # The .bval/.bvec files sit next to the native ground truth and serve both.
+    stem = truth.name.replace("_reoriented", "").removesuffix(".nii.gz")
+    bval, bvec = truth.with_name(stem + ".bval"), truth.with_name(stem + ".bvec")
+    if bval.is_file():
+        _assert_same_diffusion(volume, np.loadtxt(bval), np.loadtxt(bvec).T)
+    else:
+        _assert_same_diffusion(volume, None, None)
 
 
 @pytest.mark.parametrize("reorient", [False, True], ids=["native", "LAS"])
@@ -99,10 +118,13 @@ def test_live_dicom2nifti(name, dicom_dir, truth, reorient, tmp_path):
         if "validate_slicecount" in OPTIONS.get(name, {}):
             legacy_settings.disable_validate_slicecount()
         output = tmp_path / "legacy.nii.gz"
-        dicom2nifti.dicom_series_to_nifti(str(dicom_dir), str(output), reorient_nifti=reorient)
+        legacy = dicom2nifti.dicom_series_to_nifti(
+            str(dicom_dir), str(output), reorient_nifti=reorient
+        )
     finally:
         legacy_settings.enable_validate_slicecount()
     _assert_same(volume, nibabel.load(output))
+    _assert_same_diffusion(volume, legacy.get("BVAL"), legacy.get("BVEC"))
 
 
 # The other checks each input also fails are switched off, as in dicom2nifti's tests.
@@ -138,3 +160,29 @@ def test_not_a_volume():
     with pytest.raises(nt.NiitrousError) as raised:
         nt.read(LEGACY_DATA / "failing/notavolume/001", validate_orthogonal=False)
     assert raised.value.code == "NOT_A_VOLUME"
+
+
+@pytest.mark.parametrize("name", ["siemens/dti/001", "siemens/dti_classic/001_implicit"])
+def test_diffusion_files(name, tmp_path):
+    dicom_dir = LEGACY_DATA / name
+    truth_bval = np.loadtxt(f"{dicom_dir}_ground_truth.bval")
+    truth_bvec = np.loadtxt(f"{dicom_dir}_ground_truth.bvec")
+
+    [result] = nt.convert(dicom_dir, tmp_path / "out")
+    assert result.ok
+    assert result.bval_path == result.path.with_name(result.path.name.replace(".nii.gz", ".bval"))
+    assert result.bvec_path == result.path.with_name(result.path.name.replace(".nii.gz", ".bvec"))
+    assert np.allclose(np.loadtxt(result.bval_path), truth_bval)
+    assert np.allclose(np.loadtxt(result.bvec_path), truth_bvec)
+    # Whole b-values are written without a decimal point, as dicom2nifti wrote them.
+    assert result.bval_path.read_text() == "0 1000\n"
+
+    nt.read(dicom_dir).save(tmp_path / "saved.nii.gz")
+    assert np.allclose(np.loadtxt(tmp_path / "saved.bval"), truth_bval)
+    assert np.allclose(np.loadtxt(tmp_path / "saved.bvec"), truth_bvec)
+
+
+def test_series_without_diffusion_write_no_bval(tmp_path):
+    [result] = nt.convert(LEGACY_DATA / "siemens/fmri/001", tmp_path / "out")
+    assert result.ok and result.bval_path is None and result.bvec_path is None
+    assert sorted(p.suffix for p in (tmp_path / "out").iterdir()) == [".gz", ".json"]

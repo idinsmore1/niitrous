@@ -295,6 +295,15 @@ impl VoxelData {
     }
 }
 
+/// Diffusion weighting, one entry per volume of a 4D series.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Diffusion {
+    /// B-values in s/mm².
+    pub bvals: Vec<f64>,
+    /// Unit gradient directions; zero for unweighted volumes.
+    pub bvecs: Vec<[f64; 3]>,
+}
+
 /// A converted series held in memory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Volume {

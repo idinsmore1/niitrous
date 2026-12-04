@@ -13,7 +13,7 @@ use crate::dicom::read::{Instance, first_item, float, int, items, text};
 use crate::dicom::sort::{self, Affine, allclose, frames};
 use crate::dicom::validate;
 use crate::error::{Error, Result, ValidationCode, ValidationError};
-use crate::result::{DType, VoxelData};
+use crate::result::{DType, Diffusion, VoxelData};
 
 /// A series turned into a voxel block, in acquisition orientation.
 #[derive(Debug)]
@@ -23,6 +23,8 @@ pub struct Converted {
     pub shape: Vec<usize>,
     pub affine: Affine,
     pub tr_te: Option<(f64, f64)>,
+    /// B-values and gradient directions, for diffusion series.
+    pub diffusion: Option<Diffusion>,
     /// The files that went into the volume, in slice order.
     pub instances: Vec<Instance>,
 }
@@ -186,6 +188,7 @@ pub fn convert(instances: Vec<Instance>, settings: &Settings) -> Result<Converte
         shape: shape.to_vec(),
         affine,
         tr_te: tr_te(&instances[0]),
+        diffusion: None,
         instances,
     })
 }
@@ -199,7 +202,7 @@ fn no_files() -> Error {
 }
 
 /// `convert_generic.four_d_to_nifti`: each stack is one time point.
-fn convert_4d(stacks: Vec<Vec<Instance>>) -> Result<Converted> {
+pub(crate) fn convert_4d(stacks: Vec<Vec<Instance>>) -> Result<Converted> {
     let (affine, _) = sort::create_affine(&stacks[0])?;
     let blocks: Vec<(VoxelData, [usize; 3])> = stacks
         .iter()
@@ -230,6 +233,7 @@ fn convert_4d(stacks: Vec<Vec<Instance>>) -> Result<Converted> {
         shape: vec![shape[0], shape[1], shape[2], time_points],
         affine,
         tr_te,
+        diffusion: None,
         instances: stacks.into_iter().flatten().collect(),
     })
 }
@@ -399,6 +403,7 @@ pub fn convert_multiframe(instances: Vec<Instance>, settings: &Settings) -> Resu
         shape,
         affine,
         tr_te: tr_te(instance),
+        diffusion: None,
         instances,
     })
 }

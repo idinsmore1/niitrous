@@ -69,8 +69,8 @@ impl Vendor {
 /// converts the series in acquisition orientation.
 ///
 /// Anatomical data from every vendor goes through the generic path, as in dicom2nifti.
-/// The vendor-specific 4D layouts (Siemens mosaic and classic 4D, GE 4D, Philips 4D)
-/// are detected here and reported as not implemented.
+/// Siemens has its own path for mosaic, 4D and diffusion series. The GE and Philips 4D
+/// layouts are detected here and reported as not implemented.
 pub fn convert(instances: Vec<Instance>, settings: &Settings) -> Result<Converted> {
     let first = instances.first().ok_or_else(|| Error::DicomRead {
         code: "NO_DICOM_FILES_FOUND",
@@ -102,21 +102,7 @@ pub fn convert(instances: Vec<Instance>, settings: &Settings) -> Result<Converte
                 return Err(Error::NotImplemented("GE 4D (fMRI/DTI) conversion"));
             }
         }
-        Vendor::Siemens => {
-            let mosaic = first.header.image_type.iter().any(|t| t == "MOSAIC")
-                && first.header.has_acquisition_matrix;
-            if mosaic {
-                return Err(Error::NotImplemented("Siemens mosaic conversion"));
-            }
-            if multiframe {
-                return generic::convert_multiframe(instances, settings);
-            }
-            if stack_count(&instances)? > 1 {
-                return Err(Error::NotImplemented(
-                    "Siemens classic 4D (fMRI/DTI) conversion",
-                ));
-            }
-        }
+        Vendor::Siemens => return siemens::convert(instances, settings),
         Vendor::Philips => {
             if multiframe {
                 if generic::multiframe_stack_count(&first.obj).0 > 1 {

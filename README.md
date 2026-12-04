@@ -3,10 +3,10 @@
 Fast DICOM to NIfTI conversion: a Rust rewrite of
 [dicom2nifti](https://github.com/icometrix/dicom2nifti) with a Python API.
 
-> **Status: anatomical series convert.** Classic and enhanced (multiframe) series from
-> every vendor go through the vendor-neutral path, including compressed and colour
-> images, and match dicom2nifti voxel for voxel on its test data. The vendor-specific
-> 4D layouts (Siemens mosaic, GE/Siemens/Philips fMRI and DTI) and resampling are
+> **Status: anatomical and Siemens series convert.** Classic and enhanced (multiframe)
+> anatomical series from every vendor, including compressed and colour images, and
+> Siemens mosaic, fMRI and DTI series (with `.bval` / `.bvec`) match dicom2nifti voxel
+> for voxel on its test data. GE and Philips fMRI/DTI layouts and resampling are
 > detected and reported as `NotImplementedError`. See
 > [Porting checklist](#porting-checklist).
 
@@ -21,6 +21,7 @@ for series in nt.scan("study/"):            # list series; headers only
 volume = nt.read("study/t1/")               # one series, in memory
 volume.data, volume.affine, volume.meta     # numpy array, 4x4 affine, all DICOM headers
 volume.save("t1.nii.gz")                    # NIfTI plus t1.json sidecar
+volume.bvals, volume.bvecs                  # diffusion series only; else None
 
 report = nt.convert("study/", "out/", orientation="RAS", strict=False)
 for result in report.failed:
@@ -194,8 +195,8 @@ Each Rust module's doc comment lists the dicom2nifti functions it replaces.
 | `common.py` validation | `dicom/validate.rs` | done |
 | `convert_generic.py` | `vendor/generic.rs` | done, except resampling of inconsistent slice spacing |
 | `image_reorientation.py`, `image_volume.py` | `nifti/reorient.rs` | done |
-| nibabel writing | `nifti/write.rs`, `nifti/gzip.rs` | done; bval/bvec to do |
-| `convert_siemens.py` | `vendor/siemens.rs` | to do: mosaic, 4D, DTI (anatomical uses generic) |
+| nibabel writing, bval/bvec | `nifti/write.rs`, `nifti/gzip.rs` | done |
+| `convert_siemens.py` | `vendor/siemens.rs` | done |
 | `convert_ge.py` | `vendor/ge.rs` | to do: 4D, DTI (anatomical uses generic) |
 | `convert_philips.py` | `vendor/philips.rs` | to do: 4D, DTI (anatomical uses generic) |
 | `convert_hitachi.py` | `vendor/hitachi.rs` | done (anatomical only, as in dicom2nifti) |
@@ -208,6 +209,13 @@ Known differences from dicom2nifti:
 
 - Enhanced Philips anatomical series come out 3D, not 4D with a time axis of length one.
 - gzip output is written at level 6 (nibabel: 1), so files are smaller.
+
+Kept the same as dicom2nifti, and worth knowing:
+
+- Siemens mosaic pixels are not rescaled (RescaleSlope/Intercept are ignored there).
+- Siemens gradient directions (`.bvec`) are computed along the acquired image axes with
+  the phase axis reversed, and are not changed when the volume is reoriented. They suit
+  the default LAS output of an axial acquisition; check them for other orientations.
 
 ## License
 

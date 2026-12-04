@@ -5,7 +5,8 @@
 //! sform (code 2), the qform parameters filled in but marked unknown (code 0), spatial
 //! units in millimetres, and TR/TE in `pixdim[4]` and `db_name` (`common.set_tr_te`).
 //!
-//! To do with the vendor ports: `.bval` / `.bvec` writers.
+//! Also the FSL-style `.bval` / `.bvec` text files for diffusion series
+//! (`common.write_bval_file`, `write_bvec_file`).
 
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -216,6 +217,34 @@ pub fn write(
             out.flush()?;
         }
     }
+    Ok(())
+}
+
+/// One line of b-values separated by spaces; whole numbers without a decimal point.
+pub fn write_bval(path: &Path, bvals: &[f64]) -> Result<()> {
+    let values: Vec<String> = bvals
+        .iter()
+        .map(|&b| {
+            if b.fract() == 0.0 && b.abs() < 1e15 {
+                format!("{}", b as i64)
+            } else {
+                format!("{b:?}")
+            }
+        })
+        .collect();
+    std::fs::write(path, values.join(" ") + "\n")?;
+    Ok(())
+}
+
+/// Three lines: the x components of every direction, then y, then z.
+pub fn write_bvec(path: &Path, bvecs: &[[f64; 3]]) -> Result<()> {
+    let mut text = String::new();
+    for axis in 0..3 {
+        let values: Vec<String> = bvecs.iter().map(|v| format!("{:?}", v[axis])).collect();
+        text.push_str(&values.join(" "));
+        text.push('\n');
+    }
+    std::fs::write(path, text)?;
     Ok(())
 }
 

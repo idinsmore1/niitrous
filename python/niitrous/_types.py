@@ -86,7 +86,8 @@ class Volume:
     affine: np.ndarray
     #: Diffusion b-values, one per volume; ``None`` unless this is diffusion data.
     bvals: np.ndarray | None = None
-    #: Diffusion directions, shape ``(n, 3)``.
+    #: Diffusion gradient directions, shape ``(n, 3)``, along the image axes as acquired.
+    #: As in dicom2nifti, they are not changed when the volume is reoriented.
     bvecs: np.ndarray | None = None
     #: What the JSON sidecar holds: every DICOM header element plus conversion details.
     meta: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -106,7 +107,8 @@ class Volume:
 
         A name ending in ``.nii`` is written uncompressed and ``.nii.gz`` compressed;
         any other name gets the extension for the ``compression`` setting. With the
-        ``sidecar`` setting on, ``meta`` is written next to it as ``.json``.
+        ``sidecar`` setting on, ``meta`` is written next to it as ``.json``. Diffusion
+        volumes also get ``.bval`` and ``.bvec`` files.
         ``options`` override settings for this call (``gzip_level``, ``sidecar``, ...).
         """
         from . import _core
@@ -139,10 +141,17 @@ class Volume:
             path.name.endswith(".gz"),
             resolved.gzip_level,
         )
+        stem = path.name.removesuffix(".gz").removesuffix(".nii")
         if resolved.sidecar and self.meta:
-            stem = path.name.removesuffix(".gz").removesuffix(".nii")
             with open(path.with_name(stem + ".json"), "w", encoding="utf-8") as f:
                 json.dump(self.meta, f, indent=2, ensure_ascii=False)
+        if self.bvals is not None and self.bvecs is not None:
+            _core.write_diffusion(
+                os.fspath(path.with_name(stem + ".bval")),
+                os.fspath(path.with_name(stem + ".bvec")),
+                np.asarray(self.bvals, dtype=np.float64).tolist(),
+                np.asarray(self.bvecs, dtype=np.float64).reshape(-1, 3).tolist(),
+            )
         return path
 
     @classmethod
@@ -153,6 +162,8 @@ class Volume:
         return cls(
             data=data.reshape(raw["shape"], order="F"),
             affine=np.array(raw["affine"], dtype=np.float64),
+            bvals=None if raw["bvals"] is None else np.array(raw["bvals"]),
+            bvecs=None if raw["bvecs"] is None else np.array(raw["bvecs"]).reshape(-1, 3),
             meta=raw["meta"],
             tr_te=raw["tr_te"],
         )

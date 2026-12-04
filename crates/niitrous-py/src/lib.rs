@@ -265,7 +265,7 @@ fn voxels_to_numpy(py: Python<'_>, data: VoxelData) -> Bound<'_, PyAny> {
 }
 
 /// Returns a dict: `data` (flat, Fortran order), `dtype`, `shape`, `affine` (4 rows),
-/// `tr_te`, `meta`. The Python side reshapes and wraps it in a `Volume`.
+/// `tr_te`, `bvals`, `bvecs`, `meta`. The Python side reshapes and wraps it in a `Volume`.
 #[pyfunction]
 #[pyo3(signature = (sources, series_uid, settings))]
 fn read<'py>(
@@ -285,6 +285,13 @@ fn read<'py>(
     out.set_item("shape", volume.shape)?;
     out.set_item("affine", volume.affine.map(|row| row.to_vec()).to_vec())?;
     out.set_item("tr_te", volume.tr_te)?;
+    out.set_item("bvals", volume.bvals)?;
+    out.set_item(
+        "bvecs",
+        volume
+            .bvecs
+            .map(|vectors| vectors.iter().map(|v| v.to_vec()).collect::<Vec<_>>()),
+    )?;
     out.set_item("meta", json_to_py(py, &meta)?)?;
     Ok(out)
 }
@@ -384,6 +391,20 @@ fn write_nifti(
         .map_err(|e| to_pyerr(py, e))
 }
 
+/// Writes FSL-style `.bval` and `.bvec` files.
+#[pyfunction]
+fn write_diffusion(
+    py: Python<'_>,
+    bval_path: PathBuf,
+    bvec_path: PathBuf,
+    bvals: Vec<f64>,
+    bvecs: Vec<[f64; 3]>,
+) -> PyResult<()> {
+    write::write_bval(&bval_path, &bvals)
+        .and_then(|()| write::write_bvec(&bvec_path, &bvecs))
+        .map_err(|e| to_pyerr(py, e))
+}
+
 /// Runs the `niitrous` command line; returns the exit status.
 #[pyfunction]
 fn cli_main(py: Python<'_>, argv: Vec<String>) -> u8 {
@@ -410,6 +431,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read, m)?)?;
     m.add_function(wrap_pyfunction!(convert, m)?)?;
     m.add_function(wrap_pyfunction!(write_nifti, m)?)?;
+    m.add_function(wrap_pyfunction!(write_diffusion, m)?)?;
     m.add_function(wrap_pyfunction!(cli_main, m)?)?;
     Ok(())
 }

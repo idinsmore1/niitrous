@@ -10,7 +10,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use dicom_core::Tag;
+use dicom_core::{Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::{DefaultDicomObject, InMemDicomObject, OpenFileOptions};
 use rayon::prelude::*;
@@ -76,10 +76,20 @@ pub fn float(obj: &InMemDicomObject, tag: Tag) -> Option<f64> {
 
 pub fn int(obj: &InMemDicomObject, tag: Tag) -> Option<i64> {
     let element = obj.get(tag)?;
-    element.to_int::<i64>().ok().or_else(|| {
-        // Integers stored as text in elements whose VR was not known (implicit VR).
-        text(obj, tag)?.replace(' ', "").parse().ok()
-    })
+    // A private element read with implicit VR has no known type and arrives as bytes;
+    // the integers looked up here are then text (`common.get_is_value`).
+    if matches!(element.vr(), VR::UN | VR::OB) {
+        let bytes = element.to_bytes().ok()?;
+        let digits: String = String::from_utf8_lossy(&bytes)
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '\0')
+            .collect();
+        return digits.parse().ok();
+    }
+    element
+        .to_int::<i64>()
+        .ok()
+        .or_else(|| text(obj, tag)?.replace(' ', "").parse().ok())
 }
 
 /// The items of a sequence element; empty if absent or not a sequence.
