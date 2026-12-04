@@ -98,6 +98,10 @@ class Volume:
     meta: dict[str, Any] = field(default_factory=dict, repr=False)
     #: Repetition time (TR) and echo time (TE) in milliseconds, preserved for the NIfTI header.
     tr_te: tuple[float, float] | None = field(default=None, repr=False)
+    #: The DICOM RescaleSlope and RescaleIntercept shared by every slice, or ``None``.
+    #: With ``integer_scaling``, :meth:`save` uses them to write fractional ``data`` as
+    #: the stored integers with ``scl_slope`` / ``scl_inter``.
+    rescale: tuple[float, float] | None = field(default=None, repr=False)
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -148,6 +152,7 @@ class Volume:
             self.tr_te,
             compression,
             resolved,
+            self.rescale,
         )
         stem = path.name.removesuffix(_EXTENSIONS[compression])
         if resolved.sidecar and self.meta:
@@ -174,6 +179,7 @@ class Volume:
             bvecs=None if raw["bvecs"] is None else np.array(raw["bvecs"]).reshape(-1, 3),
             meta=raw["meta"],
             tr_te=raw["tr_te"],
+            rescale=raw["rescale"],
         )
 
     def to_image(self) -> Image:

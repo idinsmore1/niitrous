@@ -59,6 +59,7 @@ pub(crate) fn read<'py>(
     out.set_item("shape", volume.shape)?;
     out.set_item("affine", volume.affine.map(|row| row.to_vec()).to_vec())?;
     out.set_item("tr_te", volume.tr_te)?;
+    out.set_item("rescale", volume.rescale)?;
     out.set_item("bvals", volume.bvals)?;
     out.set_item(
         "bvecs",

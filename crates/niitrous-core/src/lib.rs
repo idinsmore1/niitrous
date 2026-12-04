@@ -196,6 +196,7 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
         bvals,
         bvecs,
         tr_te: converted.tr_te,
+        rescale: dicom::pixels::uniform_rescale(&converted.instances),
         meta,
     })
 }
@@ -253,12 +254,24 @@ pub fn write_volume(
     settings: &Settings,
 ) -> Result<Outputs> {
     let nifti = out_dir.join(format!("{stem}{}", settings.compression.extension()));
+    let packed = volume
+        .rescale
+        .filter(|_| settings.integer_scaling)
+        .and_then(|(slope, intercept)| {
+            dicom::pixels::pack(&volume.data, slope, intercept)
+                .map(|data| (data, (slope, intercept)))
+        });
+    let (data, scaling) = match &packed {
+        Some((data, scaling)) => (data, Some(*scaling)),
+        None => (&volume.data, None),
+    };
     let image = nifti::write::Image {
-        dtype: volume.data.dtype(),
-        bytes: volume.data.as_bytes(),
+        dtype: data.dtype(),
+        bytes: data.as_bytes(),
         shape: &volume.shape,
         affine: &volume.affine,
         tr_te: volume.tr_te,
+        scaling,
     };
     nifti::write::write(&nifti, &image, &settings.write_options())?;
     let sidecar = if settings.sidecar {

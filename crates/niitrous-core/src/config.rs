@@ -82,6 +82,10 @@ pub struct Settings {
     /// int16 for CT that DICOM rescaling turned into float64. `false` keeps the type
     /// dicom2nifti gives.
     pub narrow_dtype: bool,
+    /// Write data that DICOM rescaling made fractional (Philips MR, PET) as the stored
+    /// integers, with RescaleSlope / RescaleIntercept as `scl_slope` / `scl_inter`, when
+    /// every value comes back exactly. `false` writes floats, as dicom2nifti does.
+    pub integer_scaling: bool,
     pub compression: Compression,
     /// gzip level, 1 (fastest) to 9 (smallest).
     pub gzip_level: u8,
@@ -125,6 +129,7 @@ impl Default for Settings {
             resample_padding: 0.0,
             resample_spline_order: 0,
             narrow_dtype: true,
+            integer_scaling: true,
             compression: Compression::Gzip,
             gzip_level: 6,
             gzip_indexed: true,

@@ -40,6 +40,7 @@ class Settings:
     gzip_indexed: bool
     zstd_level: int
     narrow_dtype: bool
+    integer_scaling: bool
     output_naming: str
     sidecar: bool
     sidecar_per_instance: bool
@@ -78,6 +79,7 @@ def write_nifti(
     tr_te: tuple[float, float] | None,
     compression: str,
     settings: Settings,
+    rescale: tuple[float, float] | None = None,
 ) -> None: ...
 def write_diffusion(
     bval_path: str, bvec_path: str, bvals: list[float], bvecs: list[list[float]]

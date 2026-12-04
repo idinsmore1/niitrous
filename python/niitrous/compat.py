@@ -49,7 +49,9 @@ def dicom_series_to_nifti(
     )
     result: dict[str, Any] = {"NII": volume.to_nibabel()}
     if output_file is not None:
-        result["NII_FILE"] = os.fspath(volume.save(output_file, sidecar=False))
+        result["NII_FILE"] = os.fspath(
+            volume.save(output_file, sidecar=False, integer_scaling=False)
+        )
     if volume.bvals is not None:
         result["BVAL"] = volume.bvals
         result["BVEC"] = volume.bvecs
@@ -80,5 +82,6 @@ def convert_directory(
         orientation=_orientation(reorient),
         sidecar=False,
         narrow_dtype=False,
+        integer_scaling=False,
         on_error="skip",
     )

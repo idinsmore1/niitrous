@@ -322,6 +322,83 @@ pub fn narrow(data: VoxelData) -> VoxelData {
     }
 }
 
+/// The RescaleSlope and RescaleIntercept shared by every slice and frame of
+/// `instances` that has them, or `None` when they differ or none has them.
+pub fn uniform_rescale(instances: &[Instance]) -> Option<(f64, f64)> {
+    let mut found = None;
+    let mut same = |obj: &dicom_object::InMemDicomObject| match (
+        float(obj, tags::RESCALE_SLOPE),
+        float(obj, tags::RESCALE_INTERCEPT),
+    ) {
+        (Some(slope), Some(intercept)) => {
+            *found.get_or_insert((slope, intercept)) == (slope, intercept)
+        }
+        _ => true,
+    };
+    for instance in instances {
+        let obj = &instance.obj;
+        if !same(obj) {
+            return None;
+        }
+        let groups = items(obj, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
+            .iter()
+            .chain(items(obj, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE));
+        for group in groups {
+            if !items(group, tags::PIXEL_VALUE_TRANSFORMATION_SEQUENCE)
+                .iter()
+                .all(&mut same)
+            {
+                return None;
+            }
+        }
+    }
+    found
+}
+
+/// The integers that `stored × slope + intercept` turns into `data`, in the smallest
+/// integer type that holds them, when there are such integers for every voxel and that
+/// type is smaller than `data`'s. Each value is checked to come back exactly, computed
+/// as the rescaling computed it (float64, or float32 for float32 data).
+pub fn pack(data: &VoxelData, slope: f64, intercept: f64) -> Option<VoxelData> {
+    if slope == 0.0 || !slope.is_finite() || !intercept.is_finite() {
+        return None;
+    }
+    // The stored integer behind `x`, if it gives `x` back.
+    let stored64 = |x: f64| {
+        let s = ((x - intercept) / slope).round();
+        (s.abs() < 4.0e9 && s * slope + intercept == x).then_some(s)
+    };
+    let stored32 = |x: f32| {
+        let s = ((f64::from(x) - intercept) / slope).round();
+        (s.abs() < 4.0e9 && (s as f32) * slope as f32 + intercept as f32 == x).then_some(s)
+    };
+    fn range(values: impl ParallelIterator<Item = Option<f64>>) -> Option<(f64, f64)> {
+        values
+            .map(|s| s.map(|s| (s, s)))
+            .reduce(
+                || Some((f64::INFINITY, f64::NEG_INFINITY)),
+                |a, b| Some((a?.0.min(b?.0), a?.1.max(b?.1))),
+            )
+            .filter(|(low, high)| low <= high)
+    }
+    let (low, high) = match data {
+        VoxelData::F64(v) => range(v.par_iter().map(|&x| stored64(x)))?,
+        VoxelData::F32(v) => range(v.par_iter().map(|&x| stored32(x)))?,
+        _ => return None,
+    };
+    let dtype = smallest_integer(low as i64, high as i64)?;
+    if dtype.size() >= data.dtype().size() {
+        return None;
+    }
+    // Every value passed above, so `unwrap_or` never applies.
+    let values: Vec<f64> = match data {
+        VoxelData::F64(v) => v.par_iter().map(|&x| stored64(x).unwrap_or(0.0)).collect(),
+        VoxelData::F32(v) => v.par_iter().map(|&x| stored32(x).unwrap_or(0.0)).collect(),
+        _ => return None,
+    };
+    Some(VoxelData::F64(values).cast(dtype))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,6 +458,36 @@ mod tests {
             narrow(VoxelData::F64(vec![0.0, 70000.0])),
             VoxelData::U32(vec![0, 70000])
         );
+    }
+
+    #[test]
+    fn packing_recovers_the_stored_integers() {
+        let (slope, intercept) = (1.2234432234432, -3.5);
+        let stored: Vec<u16> = vec![0, 7, 300, 4095];
+        let scaled = VoxelData::F64(
+            stored
+                .iter()
+                .map(|&s| f64::from(s) * slope + intercept)
+                .collect(),
+        );
+        assert_eq!(
+            pack(&scaled, slope, intercept),
+            Some(VoxelData::U16(stored.clone()))
+        );
+        // float32, as `do_scaling` computes it.
+        let scaled32 = do_scaling(VoxelData::U16(stored.clone()), slope, intercept);
+        assert_eq!(
+            pack(&scaled32, slope, intercept),
+            Some(VoxelData::U16(stored))
+        );
+        let negative = VoxelData::F64(vec![-2.0 * 0.5, 3.0 * 0.5]);
+        assert_eq!(pack(&negative, 0.5, 0.0), Some(VoxelData::I8(vec![-2, 3])));
+        // A value no integer gives, or a wrong slope: nothing packed.
+        assert_eq!(pack(&VoxelData::F64(vec![0.0, 0.25]), 0.5, 0.0), None);
+        assert_eq!(pack(&scaled, slope * 1.0000001, intercept), None);
+        assert_eq!(pack(&VoxelData::U16(vec![1, 2]), 0.5, 0.0), None);
+        assert_eq!(pack(&scaled, 0.0, intercept), None);
+        assert_eq!(pack(&VoxelData::F64(vec![]), 0.5, 0.0), None);
     }
 
     #[test]

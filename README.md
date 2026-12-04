@@ -146,14 +146,15 @@ highest): built-in defaults, config file, `settings.override(...)`, and call arg
 
 #### Output & Compression
 
-| Setting         | Default                                             | Description                                                                                                                                   |
-| --------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `narrow_dtype`  | `true`                                              | Store voxels in the smallest type that holds every value exactly (e.g. CT as `int16` rather than `float64`); `false` keeps dicom2nifti's type |
-| `compression`   | `"gzip"`                                            | `"gzip"` (`.nii.gz`), `"zstd"` (`.nii.zst`; unsupported by FSL/SPM), or `"none"` (`.nii`)                                                     |
-| `gzip_level`    | `6`                                                 | Gzip compression level, `1` (fastest) to `9` (smallest)                                                                                       |
-| `gzip_indexed`  | `true`                                              | Write independent gzip members for parallel/random-access reads in niitrous (standard `.gz` for other tools); `false` writes one stream       |
-| `zstd_level`    | `3`                                                 | Zstandard compression level, `1` (fastest) to `22` (smallest)                                                                                 |
-| `output_naming` | `"{series_number}_{series_description_normalized}"` | Filename template (without extension)                                                                                                         |
+| Setting           | Default                                             | Description                                                                                                                                                                                  |
+| ----------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `narrow_dtype`    | `true`                                              | Store voxels in the smallest type that holds every value exactly (e.g. CT as `int16` rather than `float64`); `false` keeps dicom2nifti's type                                                |
+| `integer_scaling` | `true`                                              | Write data that DICOM rescaling made fractional (Philips MR, PET) as the stored integers with `scl_slope` / `scl_inter`, when one slope and intercept fit every slice; `false` writes floats |
+| `compression`     | `"gzip"`                                            | `"gzip"` (`.nii.gz`), `"zstd"` (`.nii.zst`; unsupported by FSL/SPM), or `"none"` (`.nii`)                                                                                                    |
+| `gzip_level`      | `6`                                                 | Gzip compression level, `1` (fastest) to `9` (smallest)                                                                                                                                      |
+| `gzip_indexed`    | `true`                                              | Write independent gzip members for parallel/random-access reads in niitrous (standard `.gz` for other tools); `false` writes one stream                                                      |
+| `zstd_level`      | `3`                                                 | Zstandard compression level, `1` (fastest) to `22` (smallest)                                                                                                                                |
+| `output_naming`   | `"{series_number}_{series_description_normalized}"` | Filename template (without extension)                                                                                                                                                        |
 
 #### Sidecar & Runtime
 
@@ -385,6 +386,12 @@ Known differences from dicom2nifti:
   exactly (`narrow_dtype`). dicom2nifti keeps pydicom's `float64` for any series with
   RescaleSlope/Intercept, so a typical CT is `int16` here and `float64` there, at a
   quarter of the size. `niitrous.compat` and `narrow_dtype=False` keep dicom2nifti's type.
+- **Fractional scaling:** When rescaling gives fractions (Philips MR, PET) and one
+  slope and intercept apply to every slice, the file holds the original integers with
+  `scl_slope` / `scl_inter`, as scanners and dcm2niix store them; dicom2nifti writes
+  `float64` or `float32`. NIfTI-1 keeps the slope as `float32`, so values read back can
+  differ from dicom2nifti's in about the 8th significant digit. `Volume.data` in memory
+  is unchanged. `niitrous.compat` and `integer_scaling=False` write floats.
 - **Enhanced Philips anatomical:** Written as 3D rather than 4D with a trailing
   length-1 time axis.
 - **Compression:** Defaults to gzip level 6 (vs. nibabel's level 1) with indexed

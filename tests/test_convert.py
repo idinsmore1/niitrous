@@ -78,6 +78,27 @@ def test_rescale_gives_floats(tmp_path):
     assert np.array_equal(volume.data, pixels.transpose(2, 1, 0) * 0.5 - 10.0)
 
 
+def test_fractional_rescale_is_stored_as_integers_with_a_slope(tmp_path):
+    nibabel = pytest.importorskip("nibabel")
+    pixels = write_series(tmp_path / "d", rescale=(0.5, -10.0))
+    volume = nt.read(tmp_path / "d", orientation="native")
+    assert volume.data.dtype == np.float64  # in memory: the rescaled values
+    assert volume.rescale == (0.5, -10.0)
+    expected = pixels.transpose(2, 1, 0) * 0.5 - 10.0
+    [result] = nt.convert(tmp_path / "d", tmp_path / "out", orientation="native")
+    for path in (result.path, volume.save(tmp_path / "v.nii.gz")):
+        image = nt.load(path)
+        assert image.dtype == np.uint8  # the stored integers, 0 to 119
+        assert (image.header["scl_slope"], image.header["scl_inter"]) == (0.5, -10.0)
+        assert np.array_equal(image.numpy(scaled=False), pixels.transpose(2, 1, 0))
+        assert np.array_equal(image.numpy(), expected)
+        assert np.array_equal(nibabel.load(path).get_fdata(), expected)
+    floats = volume.save(tmp_path / "f.nii.gz", integer_scaling=False)
+    assert nt.load(floats).dtype == np.float64
+    [result] = nt.convert(tmp_path / "d", tmp_path / "f", integer_scaling=False)
+    assert nt.load(result.path).dtype == np.float64
+
+
 def test_whole_number_rescale_is_stored_as_integers(tmp_path):
     # CT-style rescaling: pydicom gives float64, every value a whole number.
     pixels = write_series(tmp_path / "d", rescale=(1.0, -1024.0))

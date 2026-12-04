@@ -35,6 +35,9 @@ pub struct Image<'a> {
     pub affine: &'a Affine,
     /// Repetition and echo time in milliseconds.
     pub tr_te: Option<(f64, f64)>,
+    /// `scl_slope` and `scl_inter`: readers multiply the stored values by the slope and
+    /// add the intercept. `None` writes none.
+    pub scaling: Option<(f64, f64)>,
 }
 
 /// Voxel sizes, the rotation as a quaternion `(b, c, d)` and `qfac`, from the affine.
@@ -125,6 +128,7 @@ pub fn header(image: &Image<'_>) -> Result<[u8; VOX_OFFSET]> {
     let mut h = NiftiHeader::default();
     h.set_shape(image.shape)?;
     h.set_dtype(image.dtype);
+    h.set_slope_inter(image.scaling);
     let (zooms, quatern, qfac) = quaternion(image.affine);
     h.pixdim = [qfac, zooms[0], zooms[1], zooms[2], 1.0, 1.0, 1.0, 1.0];
     if let Some((tr, te)) = image.tr_te {
@@ -296,6 +300,7 @@ mod tests {
                         shape,
                         affine,
                         tr_te,
+                        scaling: None,
                     };
                     assert_eq!(header(&image).unwrap(), legacy_header(&image).unwrap());
                 }
@@ -320,6 +325,7 @@ mod tests {
             shape: &[2, 3, 4],
             affine: &AFFINE,
             tr_te: Some((2000.0, 30.9)),
+            scaling: None,
         };
         let h = header(&image).unwrap();
         assert_eq!(i32::from_le_bytes(h[0..4].try_into().unwrap()), 348);
@@ -370,6 +376,7 @@ mod tests {
             shape: &[2, 1, 1],
             affine: &AFFINE,
             tr_te: None,
+            scaling: None,
         };
         assert!(write(&dir.path().join("x.nii"), &image, &plain()).is_err());
     }
@@ -385,6 +392,7 @@ mod tests {
             shape: &[2, 1, 1],
             affine: &AFFINE,
             tr_te: None,
+            scaling: None,
         };
         write(&path, &image, &plain()).unwrap();
         let written = std::fs::read(&path).unwrap();

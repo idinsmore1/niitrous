@@ -66,6 +66,10 @@ pub struct Volume {
     pub bvecs: Option<Vec<[f64; 3]>>,
     /// Repetition and echo time in milliseconds, written to the NIfTI header.
     pub tr_te: Option<(f64, f64)>,
+    /// The RescaleSlope and RescaleIntercept shared by all slices, if one pair applies to
+    /// all of them. With `integer_scaling`, fractional `data` is written as the stored
+    /// integers with this as `scl_slope` / `scl_inter`.
+    pub rescale: Option<(f64, f64)>,
     pub meta: Sidecar,
 }
 
