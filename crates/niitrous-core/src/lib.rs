@@ -9,9 +9,9 @@
 //! - [`convert`] converts every series and writes NIfTI files and sidecars.
 //!
 //! Status: classic and enhanced series convert through the vendor-neutral path, which
-//! covers anatomical data from every vendor, and Siemens mosaic, 4D and diffusion series
-//! through their own. The GE and Philips 4D layouts (fMRI, DTI) and resampling are
-//! detected and reported as [`Error::NotImplemented`].
+//! covers anatomical data from every vendor, and Siemens, GE and Philips 4D and
+//! diffusion series through their own. Resampling is not ported; asking for it on data
+//! that needs it is reported as [`Error::NotImplemented`].
 
 pub mod config;
 pub mod dicom;

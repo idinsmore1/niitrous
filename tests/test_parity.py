@@ -22,10 +22,8 @@ from conftest import LEGACY_DATA, parity_cases
 
 nibabel = pytest.importorskip("nibabel")
 
-#: Still to port: the GE and Philips 4D layouts, and resampling (which the one
-#: sliceincrement case with a ground truth needs).
-NOT_PORTED = ("ge/dti", "ge/fmri", "philips/dti", "philips/fmri", "philips_enhanced/dti",
-              "philips_enhanced/fmri", "failing/sliceincrement/002")
+#: Still to port: resampling, which the one sliceincrement case with a ground truth needs.
+NOT_PORTED = ("failing/sliceincrement/002",)
 
 #: Stored ground truth that current dicom2nifti no longer reproduces.
 STALE = {
@@ -33,6 +31,10 @@ STALE = {
     ("ge/anatomical/001", "native"),
     ("ge/anatomical/001_implicit", "native"),
 }
+
+#: Where niitrous deliberately gives no b-values and dicom2nifti does: it takes any
+#: implicit-VR GE 4D series for diffusion data, this fMRI series included.
+NOT_DIFFUSION = {"ge/fmri/001_implicit"}
 
 #: Inputs dicom2nifti's own tests convert with a validation switched off.
 OPTIONS = {
@@ -97,7 +99,7 @@ def test_ground_truth(name, dicom_dir, truth, orientation):
     # The .bval/.bvec files sit next to the native ground truth and serve both.
     stem = truth.name.replace("_reoriented", "").removesuffix(".nii.gz")
     bval, bvec = truth.with_name(stem + ".bval"), truth.with_name(stem + ".bvec")
-    if bval.is_file():
+    if bval.is_file() and name not in NOT_DIFFUSION:
         _assert_same_diffusion(volume, np.loadtxt(bval), np.loadtxt(bvec).T)
     else:
         _assert_same_diffusion(volume, None, None)
@@ -124,6 +126,9 @@ def test_live_dicom2nifti(name, dicom_dir, truth, reorient, tmp_path):
     finally:
         legacy_settings.enable_validate_slicecount()
     _assert_same(volume, nibabel.load(output))
+    if name in NOT_DIFFUSION:
+        assert legacy["BVAL"].tolist() == [0, 0]
+        legacy = {}
     _assert_same_diffusion(volume, legacy.get("BVAL"), legacy.get("BVEC"))
 
 

@@ -3,11 +3,11 @@
 Fast DICOM to NIfTI conversion: a Rust rewrite of
 [dicom2nifti](https://github.com/icometrix/dicom2nifti) with a Python API.
 
-> **Status: anatomical and Siemens series convert.** Classic and enhanced (multiframe)
-> anatomical series from every vendor, including compressed and colour images, and
-> Siemens mosaic, fMRI and DTI series (with `.bval` / `.bvec`) match dicom2nifti voxel
-> for voxel on its test data. GE and Philips fMRI/DTI layouts and resampling are
-> detected and reported as `NotImplementedError`. See
+> **Status: every dicom2nifti conversion path is ported except resampling.** Anatomical,
+> fMRI and DTI series from Siemens, GE, Philips and Hitachi, classic and enhanced
+> (multiframe), compressed and colour, match dicom2nifti voxel for voxel on its test
+> data, with `.bval` / `.bvec` for diffusion. Resampling (`resample=true`) raises
+> `NotImplementedError` on data that needs it. See
 > [Porting checklist](#porting-checklist).
 
 ## Python API
@@ -197,8 +197,8 @@ Each Rust module's doc comment lists the dicom2nifti functions it replaces.
 | `image_reorientation.py`, `image_volume.py` | `nifti/reorient.rs` | done |
 | nibabel writing, bval/bvec | `nifti/write.rs`, `nifti/gzip.rs` | done |
 | `convert_siemens.py` | `vendor/siemens.rs` | done |
-| `convert_ge.py` | `vendor/ge.rs` | to do: 4D, DTI (anatomical uses generic) |
-| `convert_philips.py` | `vendor/philips.rs` | to do: 4D, DTI (anatomical uses generic) |
+| `convert_ge.py` | `vendor/ge.rs` | done |
+| `convert_philips.py` | `vendor/philips.rs` | done |
 | `convert_hitachi.py` | `vendor/hitachi.rs` | done (anatomical only, as in dicom2nifti) |
 | `resample.py` | `resample.rs` | to do |
 
@@ -209,10 +209,16 @@ Known differences from dicom2nifti:
 
 - Enhanced Philips anatomical series come out 3D, not 4D with a time axis of length one.
 - gzip output is written at level 6 (nibabel: 1), so files are smaller.
+- GE 4D series in implicit VR get `.bval` / `.bvec` files only when a b-value is
+  non-zero. dicom2nifti misreads the b-value there and writes them for every such
+  series, fMRI included.
 
 Kept the same as dicom2nifti, and worth knowing:
 
 - Siemens mosaic pixels are not rescaled (RescaleSlope/Intercept are ignored there).
+- Philips diffusion series lose their last volume when its b-value is zero (Philips
+  appends a computed image there), b-values are truncated to whole numbers, and
+  gradient directions are written as stored.
 - Siemens gradient directions (`.bvec`) are computed along the acquired image axes with
   the phase axis reversed, and are not changed when the volume is reoriented. They suit
   the default LAS output of an axial acquisition; check them for other orientations.

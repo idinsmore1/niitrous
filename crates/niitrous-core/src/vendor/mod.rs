@@ -36,7 +36,6 @@ impl Vendor {
 
 use crate::config::Settings;
 use crate::dicom::read::{Header, Instance};
-use crate::dicom::sort;
 use crate::error::{Error, Result, ValidationCode, ValidationError};
 use generic::Converted;
 
@@ -69,8 +68,7 @@ impl Vendor {
 /// converts the series in acquisition orientation.
 ///
 /// Anatomical data from every vendor goes through the generic path, as in dicom2nifti.
-/// Siemens has its own path for mosaic, 4D and diffusion series. The GE and Philips 4D
-/// layouts are detected here and reported as not implemented.
+/// Siemens, GE and Philips have their own paths for 4D and diffusion series.
 pub fn convert(instances: Vec<Instance>, settings: &Settings) -> Result<Converted> {
     let first = instances.first().ok_or_else(|| Error::DicomRead {
         code: "NO_DICOM_FILES_FOUND",
@@ -88,34 +86,13 @@ pub fn convert(instances: Vec<Instance>, settings: &Settings) -> Result<Converte
     // Every vendor path starts with the same clean-up and fails on an empty series.
     let instances =
         generic::remove_localizers_by_orientation(generic::remove_non_volume_slices(instances));
-    let Some(first) = instances.first() else {
+    if instances.is_empty() {
         return Err(ValidationError::new(ValidationCode::TooFewSlices).into());
-    };
-    let multiframe = first.header.multiframe;
-    let stack_count =
-        |instances: &[Instance]| Ok::<_, Error>(sort::stack_indices(instances)?.len());
-
-    match vendor {
-        Vendor::Generic | Vendor::Hitachi => {}
-        Vendor::Ge => {
-            if stack_count(&instances)? > 1 {
-                return Err(Error::NotImplemented("GE 4D (fMRI/DTI) conversion"));
-            }
-        }
-        Vendor::Siemens => return siemens::convert(instances, settings),
-        Vendor::Philips => {
-            if multiframe {
-                if generic::multiframe_stack_count(&first.obj).0 > 1 {
-                    return Err(Error::NotImplemented("Philips multiframe 4D conversion"));
-                }
-                return generic::convert_multiframe(instances, settings);
-            }
-            if first.header.philips_stack_position.is_some()
-                && philips::time_point_count(&instances)? > 1
-            {
-                return Err(Error::NotImplemented("Philips 4D (fMRI/DTI) conversion"));
-            }
-        }
     }
-    generic::convert(instances, settings)
+    match vendor {
+        Vendor::Ge => ge::convert(instances, settings),
+        Vendor::Siemens => siemens::convert(instances, settings),
+        Vendor::Philips => philips::convert(instances, settings),
+        Vendor::Generic | Vendor::Hitachi => generic::convert(instances, settings),
+    }
 }
