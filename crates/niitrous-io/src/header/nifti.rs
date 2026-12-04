@@ -355,8 +355,8 @@ impl NiftiHeader {
                 for i in 0..3 {
                     w.f32(256 + 4 * i, self.quatern[i] as f32);
                     w.f32(268 + 4 * i, self.qoffset[i] as f32);
-                    for col in 0..4 {
-                        w.f32(280 + 16 * i + 4 * col, self.srow[i][col] as f32);
+                    for (col, &value) in self.srow[i].iter().enumerate() {
+                        w.f32(280 + 16 * i + 4 * col, value as f32);
                     }
                 }
                 w.put(328, &self.intent_name);
@@ -399,8 +399,8 @@ impl NiftiHeader {
                 for i in 0..3 {
                     w.f64(352 + 8 * i, self.quatern[i]);
                     w.f64(376 + 8 * i, self.qoffset[i]);
-                    for col in 0..4 {
-                        w.f64(400 + 32 * i + 8 * col, self.srow[i][col]);
+                    for (col, &value) in self.srow[i].iter().enumerate() {
+                        w.f64(400 + 32 * i + 8 * col, value);
                     }
                 }
                 w.i32(496, self.slice_code);

@@ -260,10 +260,10 @@ mod tests {
         for (i, q) in quatern.iter().enumerate() {
             put(256 + 4 * i, &f(*q));
         }
-        for row in 0..3 {
-            put(268 + 4 * row, &f(image.affine[row][3]));
-            for col in 0..4 {
-                put(280 + 16 * row + 4 * col, &f(image.affine[row][col]));
+        for (row, values) in image.affine.iter().take(3).enumerate() {
+            put(268 + 4 * row, &f(values[3]));
+            for (col, &value) in values.iter().enumerate() {
+                put(280 + 16 * row + 4 * col, &f(value));
             }
         }
         put(344, b"n+1\0");

@@ -61,6 +61,12 @@ jobs:
         with:
           args: --release --out dist
           manylinux: auto
+          # The manylinux image is RHEL-like, so CMake installs CharLS into `lib64`,
+          # but charls-sys only looks in `lib`. Configure runs get `lib` instead.
+          before-script-linux: |
+            printf '#!/bin/sh\ncase "$1" in --build|--install|-E|--version) exec cmake "$@";; esac\nexec cmake -DCMAKE_INSTALL_LIBDIR=lib "$@"\n' > /usr/local/bin/cmake-libdir
+            chmod +x /usr/local/bin/cmake-libdir
+            export CMAKE=/usr/local/bin/cmake-libdir
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}

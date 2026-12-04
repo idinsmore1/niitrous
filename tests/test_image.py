@@ -181,7 +181,11 @@ def test_reads_files_nibabel_writes(dtype, tmp_path):
             assert np.allclose(image.affine, affine)
             assert np.array_equal(image.numpy(scaled=False), expected.dataobj.get_unscaled())
             assert np.array_equal(image.numpy(), np.asarray(expected.dataobj))
-            assert np.array_equal(image.get_fdata(), expected.get_fdata())
+            if np.dtype(dtype).kind == "c":
+                # nibabel before 5.5 drops the imaginary part in `get_fdata`; niitrous keeps it.
+                assert np.array_equal(image.get_fdata(), np.asarray(expected.dataobj))
+            else:
+                assert np.array_equal(image.get_fdata(), expected.get_fdata())
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
