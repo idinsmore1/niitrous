@@ -164,6 +164,12 @@ impl From<niitrous_io::Error> for Error {
             niitrous_io::Error::Unsupported { code, message } => {
                 Self::Unsupported { code, message }
             }
+            niitrous_io::Error::Header(message) | niitrous_io::Error::Format(message) => {
+                Self::Unsupported {
+                    code: "INVALID_IMAGE",
+                    message,
+                }
+            }
             niitrous_io::Error::Io(e) => Self::Io(e),
         }
     }

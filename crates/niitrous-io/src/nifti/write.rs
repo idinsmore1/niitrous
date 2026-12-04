@@ -14,6 +14,7 @@ use crate::affine::Affine;
 use crate::compress::{self, WriteOptions};
 use crate::dtype::DType;
 use crate::error::{Error, Result};
+use crate::header::{NiftiHeader, type_code};
 
 #[cfg(target_endian = "big")]
 compile_error!(
@@ -34,26 +35,6 @@ pub struct Image<'a> {
     pub affine: &'a Affine,
     /// Repetition and echo time in milliseconds.
     pub tr_te: Option<(f64, f64)>,
-}
-
-/// The NIfTI datatype code and bits per voxel.
-fn datatype(dtype: DType) -> (i16, i16) {
-    match dtype {
-        DType::U8 => (2, 8),
-        DType::I16 => (4, 16),
-        DType::I32 => (8, 32),
-        DType::F32 => (16, 32),
-        DType::F64 => (64, 64),
-        DType::I8 => (256, 8),
-        DType::U16 => (512, 16),
-        DType::U32 => (768, 32),
-        DType::C64 => (32, 64),
-        DType::Rgb => (128, 24),
-        DType::I64 => (1024, 64),
-        DType::U64 => (1280, 64),
-        DType::C128 => (1792, 128),
-        DType::Rgba => (2304, 32),
-    }
 }
 
 /// Voxel sizes, the rotation as a quaternion `(b, c, d)` and `qfac`, from the affine.
@@ -141,55 +122,32 @@ pub fn header(image: &Image<'_>) -> Result<[u8; VOX_OFFSET]> {
             ),
         });
     }
-    let mut h = [0u8; VOX_OFFSET];
-    let mut put =
-        |offset: usize, bytes: &[u8]| h[offset..offset + bytes.len()].copy_from_slice(bytes);
-    let f = |x: f64| (x as f32).to_le_bytes();
-
-    put(0, &(HEADER_LEN as i32).to_le_bytes());
-    put(38, b"r");
-    put(40, &(ndim as i16).to_le_bytes());
-    for axis in 0..7 {
-        let size = image.shape.get(axis).copied().unwrap_or(1) as i16;
-        put(42 + 2 * axis, &size.to_le_bytes());
-    }
-    let (code, bitpix) = datatype(image.dtype);
-    put(70, &code.to_le_bytes());
-    put(72, &bitpix.to_le_bytes());
-
+    let mut h = NiftiHeader::default();
+    h.set_shape(image.shape)?;
+    h.set_dtype(image.dtype);
     let (zooms, quatern, qfac) = quaternion(image.affine);
-    put(76, &f(qfac));
-    for axis in 0..7 {
-        put(80 + 4 * axis, &f(zooms.get(axis).copied().unwrap_or(1.0)));
-    }
+    h.pixdim = [qfac, zooms[0], zooms[1], zooms[2], 1.0, 1.0, 1.0, 1.0];
     if let Some((tr, te)) = image.tr_te {
-        put(92, &f(tr / 1000.0));
+        h.pixdim[4] = tr / 1000.0;
         let mut name = format!("?TR:{tr:.3} TE:{}", te.trunc() as i64).into_bytes();
         name.truncate(18);
-        put(14, &name);
+        h.db_name[..name.len()].copy_from_slice(&name);
     }
-    put(108, &f(VOX_OFFSET as f64));
-    put(112, &f(1.0)); // scl_slope
-    put(123, &[2]); // xyzt_units: millimetres, time unknown
-    put(252, &0i16.to_le_bytes()); // qform_code: unknown
-    put(254, &2i16.to_le_bytes()); // sform_code: aligned
-    for (i, q) in quatern.iter().enumerate() {
-        put(256 + 4 * i, &f(*q));
-    }
-    for row in 0..3 {
-        put(268 + 4 * row, &f(image.affine[row][3]));
-        for col in 0..4 {
-            put(280 + 16 * row + 4 * col, &f(image.affine[row][col]));
-        }
-    }
-    put(344, b"n+1\0");
-    Ok(h)
+    h.vox_offset = VOX_OFFSET as f64;
+    h.xyzt_units = 2; // millimetres, time unknown
+    h.set_sform(image.affine, 2); // aligned
+    h.qform_code = 0; // unknown
+    h.quatern = quatern;
+    h.qoffset = [image.affine[0][3], image.affine[1][3], image.affine[2][3]];
+    let mut out = [0u8; VOX_OFFSET];
+    out[..HEADER_LEN].copy_from_slice(&h.to_bytes()?);
+    Ok(out)
 }
 
 /// Writes a single-file NIfTI image (`.nii`, `.nii.gz`, `.nii.zst`), compressed as
 /// `options` say.
 pub fn write(path: &Path, image: &Image<'_>, options: &WriteOptions) -> Result<()> {
-    let (_, bitpix) = datatype(image.dtype);
+    let (_, bitpix) = type_code(image.dtype);
     let expected = image.shape.iter().product::<usize>() * (bitpix as usize / 8);
     if image.bytes.len() != expected {
         return Err(Error::Unsupported {
@@ -251,6 +209,93 @@ mod tests {
         WriteOptions {
             compression: compress::Compression::None,
             ..WriteOptions::default()
+        }
+    }
+
+    /// The header as it was built before `NiftiHeader` existed, byte by byte.
+    fn legacy_header(image: &Image<'_>) -> Result<[u8; VOX_OFFSET]> {
+        let ndim = image.shape.len();
+        if !(1..=7).contains(&ndim) || image.shape.iter().any(|&n| n == 0 || n > i16::MAX as usize)
+        {
+            return Err(Error::Unsupported {
+                code: "UNSUPPORTED_DATA",
+                message: format!(
+                    "a volume of shape {:?} does not fit in a NIfTI-1 file",
+                    image.shape
+                ),
+            });
+        }
+        let mut h = [0u8; VOX_OFFSET];
+        let mut put =
+            |offset: usize, bytes: &[u8]| h[offset..offset + bytes.len()].copy_from_slice(bytes);
+        let f = |x: f64| (x as f32).to_le_bytes();
+
+        put(0, &(HEADER_LEN as i32).to_le_bytes());
+        put(38, b"r");
+        put(40, &(ndim as i16).to_le_bytes());
+        for axis in 0..7 {
+            let size = image.shape.get(axis).copied().unwrap_or(1) as i16;
+            put(42 + 2 * axis, &size.to_le_bytes());
+        }
+        let (code, bitpix) = type_code(image.dtype);
+        put(70, &code.to_le_bytes());
+        put(72, &bitpix.to_le_bytes());
+
+        let (zooms, quatern, qfac) = quaternion(image.affine);
+        put(76, &f(qfac));
+        for axis in 0..7 {
+            put(80 + 4 * axis, &f(zooms.get(axis).copied().unwrap_or(1.0)));
+        }
+        if let Some((tr, te)) = image.tr_te {
+            put(92, &f(tr / 1000.0));
+            let mut name = format!("?TR:{tr:.3} TE:{}", te.trunc() as i64).into_bytes();
+            name.truncate(18);
+            put(14, &name);
+        }
+        put(108, &f(VOX_OFFSET as f64));
+        put(112, &f(1.0)); // scl_slope
+        put(123, &[2]); // xyzt_units: millimetres, time unknown
+        put(252, &0i16.to_le_bytes()); // qform_code: unknown
+        put(254, &2i16.to_le_bytes()); // sform_code: aligned
+        for (i, q) in quatern.iter().enumerate() {
+            put(256 + 4 * i, &f(*q));
+        }
+        for row in 0..3 {
+            put(268 + 4 * row, &f(image.affine[row][3]));
+            for col in 0..4 {
+                put(280 + 16 * row + 4 * col, &f(image.affine[row][col]));
+            }
+        }
+        put(344, b"n+1\0");
+        Ok(h)
+    }
+
+    #[test]
+    fn header_bytes_are_unchanged() {
+        let oblique: Affine = [
+            [0.4, -0.3, 0.1, 10.5],
+            [0.3, 0.4, -0.2, -20.25],
+            [0.05, 0.1, 1.9, 30.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let bytes = [0u8; 16];
+        for dtype in DType::ALL {
+            for affine in [&AFFINE, &oblique] {
+                for (shape, tr_te) in [
+                    (&[2usize, 3, 4][..], None),
+                    (&[2, 3, 4, 5][..], Some((2000.0, 30.9))),
+                    (&[7][..], Some((123456.789, 0.0))),
+                ] {
+                    let image = Image {
+                        dtype,
+                        bytes: &bytes,
+                        shape,
+                        affine,
+                        tr_te,
+                    };
+                    assert_eq!(header(&image).unwrap(), legacy_header(&image).unwrap());
+                }
+            }
         }
     }
 
