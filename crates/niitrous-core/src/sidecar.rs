@@ -36,7 +36,7 @@ use crate::vendor::Vendor;
 pub const BULK_THRESHOLD_BYTES: usize = 1024;
 
 /// PixelData, FloatPixelData, and DoubleFloatPixelData are always omitted from the sidecar.
-const PIXEL_DATA_TAGS: [Tag; 3] = [
+pub(crate) const PIXEL_DATA_TAGS: [Tag; 3] = [
     Tag(0x7FE0, 0x0010),
     Tag(0x7FE0, 0x0008),
     Tag(0x7FE0, 0x0009),
