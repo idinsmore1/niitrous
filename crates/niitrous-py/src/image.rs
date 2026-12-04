@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use niitrous_io::affine::Affine;
-use niitrous_io::header::nifti::{Version, XFORM_CODES, xform_code};
+use niitrous_io::header::nifti::{XFORM_CODES, xform_code};
 use niitrous_io::header::{NiftiHeader, Value};
 use niitrous_io::proxy::Slicer;
 use niitrous_io::{ArrayProxy, DType, Extension, Header, Image, VoxelData};
@@ -110,53 +110,57 @@ pub(crate) struct PyHeader {
 }
 
 impl PyHeader {
-    fn nifti(&self) -> &NiftiHeader {
-        let Header::Nifti(header) = &self.inner;
-        header
+    fn not_nifti(&self, py: Python<'_>) -> PyErr {
+        io_err(
+            py,
+            niitrous_io::Error::Header(format!(
+                "a {} header has no qform, sform or units; those are NIfTI's",
+                self.inner.format()
+            )),
+        )
     }
 
-    fn nifti_mut(&mut self) -> &mut NiftiHeader {
-        let Header::Nifti(header) = &mut self.inner;
-        header
+    fn nifti(&self, py: Python<'_>) -> PyResult<&NiftiHeader> {
+        self.inner.as_nifti().ok_or_else(|| self.not_nifti(py))
+    }
+
+    fn nifti_mut(&mut self, py: Python<'_>) -> PyResult<&mut NiftiHeader> {
+        let error = self.not_nifti(py);
+        self.inner.as_nifti_mut().ok_or(error)
     }
 }
 
 #[pymethods]
 impl PyHeader {
-    /// A NIfTI header: `version` 1 or 2.
+    /// An empty header. `format` is `"nifti1"` (the default), `"nifti2"`, `"analyze"`,
+    /// `"spm99"`, `"spm2"` or `"mgh"`; 1 and 2 also mean the NIfTI versions.
     #[new]
-    #[pyo3(signature = (version=1))]
-    fn new(version: u8) -> PyResult<Self> {
-        let version = match version {
-            1 => Version::One,
-            2 => Version::Two,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "NIfTI version {other} does not exist; use 1 or 2"
-                )));
-            }
-        };
-        let header = NiftiHeader {
-            version,
-            ..Default::default()
+    #[pyo3(signature = (format=None))]
+    fn new(py: Python<'_>, format: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let name = match format.filter(|f| !f.is_none()) {
+            None => "nifti1".to_owned(),
+            Some(format) => match format.extract::<String>() {
+                Ok(name) => name,
+                Err(_) => format!("nifti{}", format.extract::<i64>()?),
+            },
         };
         Ok(Self {
-            inner: Header::Nifti(header),
+            inner: Header::new(&name).map_err(|e| io_err(py, e))?,
         })
     }
 
-    /// Parses the bytes of a header as they are in a file.
+    /// Parses the bytes of a header as they are in a file; the format is told from
+    /// them. An Analyze header is read as SPM2.
     #[staticmethod]
     fn from_bytes(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
-        let header = NiftiHeader::parse(data).map_err(|e| io_err(py, e))?;
         Ok(Self {
-            inner: Header::Nifti(header),
+            inner: Header::from_bytes(data).map_err(|e| io_err(py, e))?,
         })
     }
 
     /// The header as file bytes.
     fn to_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes = self.nifti().to_bytes().map_err(|e| io_err(py, e))?;
+        let bytes = self.inner.to_bytes().map_err(|e| io_err(py, e))?;
         Ok(PyBytes::new(py, &bytes))
     }
 
@@ -164,7 +168,15 @@ impl PyHeader {
         self.clone()
     }
 
-    /// `"nifti1"` or `"nifti2"`.
+    /// This header in another format: shape, element type, voxel sizes, scaling and
+    /// description carry over, and the affine as far as the format holds one.
+    fn convert(&self, py: Python<'_>, format: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.convert(format).map_err(|e| io_err(py, e))?,
+        })
+    }
+
+    /// `"nifti1"`, `"nifti2"`, `"analyze"`, `"spm99"`, `"spm2"` or `"mgh"`.
     #[getter]
     fn format(&self) -> &'static str {
         self.inner.format()
@@ -173,17 +185,17 @@ impl PyHeader {
     /// Byte order of the file the header came from: `"<"` or `">"`.
     #[getter]
     fn endianness(&self) -> &'static str {
-        self.nifti().endian.symbol()
+        self.inner.endian().symbol()
     }
 
     fn keys(&self) -> Vec<&'static str> {
-        NiftiHeader::FIELDS.to_vec()
+        self.inner.fields()
     }
 
     fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
-        for name in NiftiHeader::FIELDS {
-            if let Some(value) = self.nifti().get(name) {
+        for name in self.inner.fields() {
+            if let Some(value) = self.inner.get(name) {
                 out.set_item(name, value_to_py(py, value)?)?;
             }
         }
@@ -191,11 +203,11 @@ impl PyHeader {
     }
 
     fn __contains__(&self, name: &str) -> bool {
-        self.nifti().get(name).is_some()
+        self.inner.get(name).is_some()
     }
 
     fn __getitem__<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-        match self.nifti().get(name) {
+        match self.inner.get(name) {
             Some(value) => value_to_py(py, value),
             None => Err(PyKeyError::new_err(name.to_owned())),
         }
@@ -208,9 +220,10 @@ impl PyHeader {
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         let value = value_from_py(value)?;
-        self.nifti_mut()
-            .set(name, &value)
-            .map_err(|e| io_err(py, e))
+        if self.inner.get(name).is_none() {
+            return Err(PyKeyError::new_err(name.to_owned()));
+        }
+        self.inner.set(name, &value).map_err(|e| io_err(py, e))
     }
 
     fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
@@ -220,80 +233,86 @@ impl PyHeader {
     }
 
     fn __repr__(&self) -> PyResult<String> {
-        let h = self.nifti();
         Ok(format!(
             "Header(format={}, shape={:?}, dtype={}, zooms={:?})",
             self.inner.format(),
-            h.shape().unwrap_or_default(),
-            h.dtype().map_or("unsupported", DType::name),
-            h.zooms()
+            self.inner.shape().unwrap_or_default(),
+            self.inner.dtype().map_or("unsupported", DType::name),
+            self.inner.zooms()
         ))
     }
 
     #[getter]
     fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(py, self.nifti().shape().map_err(|e| io_err(py, e))?)
+        PyTuple::new(py, self.inner.shape().map_err(|e| io_err(py, e))?)
     }
 
     /// Element type of the stored voxels, as a numpy dtype.
     #[getter]
     fn dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        numpy_dtype(py, self.nifti().dtype().map_err(|e| io_err(py, e))?)
+        numpy_dtype(py, self.inner.dtype().map_err(|e| io_err(py, e))?)
     }
 
     /// Voxel sizes, one per dimension.
     #[getter]
     fn zooms<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(py, self.nifti().zooms())
+        PyTuple::new(py, self.inner.zooms())
     }
 
     fn set_zooms(&mut self, py: Python<'_>, zooms: Vec<f64>) -> PyResult<()> {
-        self.nifti_mut()
-            .set_zooms(&zooms)
-            .map_err(|e| io_err(py, e))
+        self.inner.set_zooms(&zooms).map_err(|e| io_err(py, e))
     }
 
     /// `(slope, inter)` applied to stored values on reading, or `None`.
     #[getter]
     fn slope_inter(&self, py: Python<'_>) -> PyResult<Option<(f64, f64)>> {
-        self.nifti().slope_inter().map_err(|e| io_err(py, e))
+        self.inner.slope_inter().map_err(|e| io_err(py, e))
     }
 
     #[pyo3(signature = (slope=None, inter=None))]
-    fn set_slope_inter(&mut self, slope: Option<f64>, inter: Option<f64>) {
-        self.nifti_mut()
-            .set_slope_inter(slope.map(|slope| (slope, inter.unwrap_or(0.0))));
+    fn set_slope_inter(
+        &mut self,
+        py: Python<'_>,
+        slope: Option<f64>,
+        inter: Option<f64>,
+    ) -> PyResult<()> {
+        self.inner
+            .set_slope_inter(slope.map(|slope| (slope, inter.unwrap_or(0.0))))
+            .map_err(|e| io_err(py, e))
     }
 
-    /// Units of the spatial and time axes, by name.
+    /// Units of the spatial and time axes, by name. NIfTI only.
     #[getter]
-    fn units(&self) -> (&'static str, &'static str) {
-        self.nifti().units()
+    fn units(&self, py: Python<'_>) -> PyResult<(&'static str, &'static str)> {
+        Ok(self.nifti(py)?.units())
     }
 
     #[pyo3(signature = (space="unknown", time="unknown"))]
     fn set_units(&mut self, py: Python<'_>, space: &str, time: &str) -> PyResult<()> {
-        self.nifti_mut()
+        self.nifti_mut(py)?
             .set_units(space, time)
             .map_err(|e| io_err(py, e))
     }
 
     /// The qform affine; with `coded=True`, `None` when its code is `unknown`.
+    /// NIfTI only, like the three methods after it.
     #[pyo3(signature = (coded=false))]
     fn get_qform<'py>(&self, py: Python<'py>, coded: bool) -> PyResult<Option<Bound<'py, PyAny>>> {
-        if coded && self.nifti().qform_code == 0 {
+        let nifti = self.nifti(py)?;
+        if coded && nifti.qform_code == 0 {
             return Ok(None);
         }
-        affine_to_py(py, &self.nifti().qform()).map(Some)
+        affine_to_py(py, &nifti.qform()).map(Some)
     }
 
     /// The sform affine; with `coded=True`, `None` when its code is `unknown`.
     #[pyo3(signature = (coded=false))]
     fn get_sform<'py>(&self, py: Python<'py>, coded: bool) -> PyResult<Option<Bound<'py, PyAny>>> {
-        if coded && self.nifti().sform_code == 0 {
+        let nifti = self.nifti(py)?;
+        if coded && nifti.sform_code == 0 {
             return Ok(None);
         }
-        affine_to_py(py, &self.nifti().sform()).map(Some)
+        affine_to_py(py, &nifti.sform()).map(Some)
     }
 
     /// Stores an affine in the qform, without its shears. `code` is a name such as
@@ -305,8 +324,9 @@ impl PyHeader {
         affine: &Bound<'_, PyAny>,
         code: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
-        let code = code_from_py(py, code, self.nifti().qform_code)?;
-        self.nifti_mut().set_qform(&affine_from_py(affine)?, code);
+        let code = code_from_py(py, code, self.nifti(py)?.qform_code)?;
+        self.nifti_mut(py)?
+            .set_qform(&affine_from_py(affine)?, code);
         Ok(())
     }
 
@@ -317,15 +337,16 @@ impl PyHeader {
         affine: &Bound<'_, PyAny>,
         code: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
-        let code = code_from_py(py, code, self.nifti().sform_code)?;
-        self.nifti_mut().set_sform(&affine_from_py(affine)?, code);
+        let code = code_from_py(py, code, self.nifti(py)?.sform_code)?;
+        self.nifti_mut(py)?
+            .set_sform(&affine_from_py(affine)?, code);
         Ok(())
     }
 
-    /// The affine an image with this header has: sform, else qform, else one built
-    /// from the shape and voxel sizes.
+    /// The affine an image with this header has. For NIfTI: sform, else qform, else
+    /// one built from the shape and voxel sizes.
     fn best_affine<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        affine_to_py(py, &self.nifti().best_affine())
+        affine_to_py(py, &self.inner.best_affine())
     }
 }
 
@@ -654,10 +675,11 @@ impl PyImage {
         let (header, affine) = match header {
             Some(header) => {
                 let mut header = header.borrow().clone();
-                let nifti = header.nifti_mut();
-                nifti.set_shape(&shape).map_err(|e| io_err(py, e))?;
-                nifti.set_dtype(dtype);
-                let affine = given.unwrap_or_else(|| nifti.best_affine());
+                header.inner.set_shape(&shape).map_err(|e| io_err(py, e))?;
+                // A type the format has no code for is settled on saving, where
+                // another can be asked for.
+                let _ = header.inner.set_dtype(dtype);
+                let affine = given.unwrap_or_else(|| header.inner.best_affine());
                 (header, affine)
             }
             None => {

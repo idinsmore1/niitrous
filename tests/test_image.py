@@ -305,13 +305,13 @@ def test_header_fields():
 
     with pytest.raises(KeyError):
         header["nope"]
-    with pytest.raises(nt.HeaderError, match="no field"):
+    with pytest.raises(KeyError):
         header["nope"] = 1
     with pytest.raises(nt.HeaderError, match="does not fit"):
         header["descrip"] = "x" * 81
     with pytest.raises(nt.HeaderError, match="xform code"):
         header.set_sform(affine, "nowhere")
-    with pytest.raises(ValueError, match="version"):
+    with pytest.raises(ValueError, match="not a header format"):
         nt.Header(3)
     with pytest.raises(AttributeError):
         header.descrip = "typo-proof"

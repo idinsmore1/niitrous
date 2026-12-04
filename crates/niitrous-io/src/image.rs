@@ -10,23 +10,152 @@ use crate::compress::WriteOptions;
 use crate::dtype::{DType, VoxelData};
 use crate::error::{Error, Result};
 use crate::extension::Extension;
-use crate::header::NiftiHeader;
+use crate::header::analyze::Flavor;
+use crate::header::nifti::Version;
+use crate::header::{AnalyzeHeader, Endian, MghHeader, NiftiHeader, Value};
 use crate::proxy::ArrayProxy;
 
 /// The header of an image, by format.
+// One header per image: boxing the larger ones would save nothing worth the hop.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Header {
     Nifti(NiftiHeader),
+    Analyze(AnalyzeHeader),
+    Mgh(MghHeader),
 }
 
+/// The names [`Header::new`] takes.
+pub const FORMATS: [&str; 6] = ["nifti1", "nifti2", "analyze", "spm99", "spm2", "mgh"];
+
 impl Header {
-    /// A short name for the format: `nifti1`, `nifti2`.
+    /// An empty header of a format, by name: one of [`FORMATS`].
+    pub fn new(format: &str) -> Result<Self> {
+        Ok(match format {
+            "nifti1" => Self::Nifti(NiftiHeader::default()),
+            "nifti2" => Self::Nifti(NiftiHeader {
+                version: Version::Two,
+                ..NiftiHeader::default()
+            }),
+            "mgh" => Self::Mgh(MghHeader::new()),
+            other => match Flavor::from_name(other) {
+                Some(flavor) => Self::Analyze(AnalyzeHeader::new(flavor)),
+                None => {
+                    return Err(Error::header(format!(
+                        "'{other}' is not a header format; use one of {FORMATS:?}"
+                    )));
+                }
+            },
+        })
+    }
+
+    /// Parses the bytes of a header as they are in a file, telling the format from
+    /// them as [`crate::formats::load`] does. An Analyze header is read as SPM2.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if NiftiHeader::sniff(bytes).is_some() {
+            NiftiHeader::parse(bytes).map(Self::Nifti)
+        } else if MghHeader::sniff(bytes) {
+            let footer = bytes.get(crate::header::mgh::LEN..).unwrap_or_default();
+            MghHeader::parse(bytes, footer).map(Self::Mgh)
+        } else if AnalyzeHeader::sniff(bytes) {
+            AnalyzeHeader::parse(bytes, Flavor::Spm2).map(Self::Analyze)
+        } else {
+            Err(Error::format("not the header of a format niitrous reads"))
+        }
+    }
+
+    /// The header as file bytes. For MGH, the 284 bytes before the voxel data.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        match self {
+            Self::Nifti(h) => h.to_bytes(),
+            Self::Analyze(h) => Ok(h.to_bytes()),
+            Self::Mgh(h) => Ok(h.to_bytes()),
+        }
+    }
+
+    /// A short name for the format: one of [`FORMATS`].
     pub fn format(&self) -> &'static str {
         match self {
             Self::Nifti(h) => match h.version {
-                crate::header::nifti::Version::One => "nifti1",
-                crate::header::nifti::Version::Two => "nifti2",
+                Version::One => "nifti1",
+                Version::Two => "nifti2",
             },
+            Self::Analyze(h) => h.flavor.name(),
+            Self::Mgh(_) => "mgh",
+        }
+    }
+
+    /// Byte order of the file the header describes.
+    pub fn endian(&self) -> Endian {
+        match self {
+            Self::Nifti(h) => h.endian,
+            Self::Analyze(h) => h.endian,
+            Self::Mgh(_) => MghHeader::ENDIAN,
+        }
+    }
+
+    /// Field names, in file order.
+    pub fn fields(&self) -> Vec<&'static str> {
+        match self {
+            Self::Nifti(_) => NiftiHeader::FIELDS.to_vec(),
+            Self::Analyze(h) => h.fields(),
+            Self::Mgh(h) => h.fields(),
+        }
+    }
+
+    /// One field by name.
+    pub fn get(&self, name: &str) -> Option<Value> {
+        match self {
+            Self::Nifti(h) => h.get(name),
+            Self::Analyze(h) => h.get(name),
+            Self::Mgh(h) => h.get(name),
+        }
+    }
+
+    /// Sets one field by name.
+    pub fn set(&mut self, name: &str, value: &Value) -> Result<()> {
+        match self {
+            Self::Nifti(h) => h.set(name, value),
+            Self::Analyze(h) => h.set(name, value),
+            Self::Mgh(h) => h.set(name, value),
+        }
+    }
+
+    /// Array shape.
+    pub fn shape(&self) -> Result<Vec<usize>> {
+        match self {
+            Self::Nifti(h) => h.shape(),
+            Self::Analyze(h) => h.shape(),
+            Self::Mgh(h) => h.shape(),
+        }
+    }
+
+    pub fn set_shape(&mut self, shape: &[usize]) -> Result<()> {
+        match self {
+            Self::Nifti(h) => h.set_shape(shape),
+            Self::Analyze(h) => h.set_shape(shape),
+            Self::Mgh(h) => h.set_shape(shape),
+        }
+    }
+
+    /// Element type of the stored voxels.
+    pub fn dtype(&self) -> Result<DType> {
+        match self {
+            Self::Nifti(h) => h.dtype(),
+            Self::Analyze(h) => h.dtype(),
+            Self::Mgh(h) => h.dtype(),
+        }
+    }
+
+    /// Sets the element type; fails if the format has no code for it.
+    pub fn set_dtype(&mut self, dtype: DType) -> Result<()> {
+        match self {
+            Self::Nifti(h) => {
+                h.set_dtype(dtype);
+                Ok(())
+            }
+            Self::Analyze(h) => h.set_dtype(dtype),
+            Self::Mgh(h) => h.set_dtype(dtype),
         }
     }
 
@@ -34,7 +163,131 @@ impl Header {
     pub fn zooms(&self) -> Vec<f64> {
         match self {
             Self::Nifti(h) => h.zooms(),
+            Self::Analyze(h) => h.zooms(),
+            Self::Mgh(h) => h.zooms(),
         }
+    }
+
+    pub fn set_zooms(&mut self, zooms: &[f64]) -> Result<()> {
+        match self {
+            Self::Nifti(h) => h.set_zooms(zooms),
+            Self::Analyze(h) => h.set_zooms(zooms),
+            Self::Mgh(h) => h.set_zooms(zooms),
+        }
+    }
+
+    /// The scaling to apply to stored values, or `None`.
+    pub fn slope_inter(&self) -> Result<Option<(f64, f64)>> {
+        match self {
+            Self::Nifti(h) => h.slope_inter(),
+            Self::Analyze(h) => Ok(h.slope_inter()),
+            Self::Mgh(_) => Ok(None),
+        }
+    }
+
+    /// Sets the scaling; fails if the format has nowhere to keep it.
+    pub fn set_slope_inter(&mut self, scaling: Option<(f64, f64)>) -> Result<()> {
+        match self {
+            Self::Nifti(h) => {
+                h.set_slope_inter(scaling);
+                Ok(())
+            }
+            Self::Analyze(h) => h.set_slope_inter(scaling),
+            Self::Mgh(_) => match scaling {
+                None => Ok(()),
+                Some((slope, inter)) if slope == 1.0 && inter == 0.0 => Ok(()),
+                Some(_) => Err(Error::unsupported(
+                    "MGH cannot store a scaling; use float32, or NIfTI",
+                )),
+            },
+        }
+    }
+
+    /// The affine an image with this header has.
+    pub fn best_affine(&self) -> Affine {
+        match self {
+            Self::Nifti(h) => h.best_affine(),
+            Self::Analyze(h) => h.best_affine(),
+            Self::Mgh(h) => h.affine(),
+        }
+    }
+
+    /// Stores an affine, as far as the format can hold one. Set the shape first.
+    pub fn set_affine(&mut self, affine: &Affine) {
+        match self {
+            Self::Nifti(h) => h.set_affine(affine),
+            Self::Analyze(h) => h.set_affine(affine),
+            Self::Mgh(h) => h.set_affine(affine),
+        }
+    }
+
+    pub fn as_nifti(&self) -> Option<&NiftiHeader> {
+        match self {
+            Self::Nifti(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    pub fn as_nifti_mut(&mut self) -> Option<&mut NiftiHeader> {
+        match self {
+            Self::Nifti(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// This header in another format (`Header.from_header`): the shape, element type,
+    /// voxel sizes, scaling and description carry over, and so does the affine as far
+    /// as the format holds one. Fails if the format cannot store the element type or
+    /// the scaling. Asking for the format the header has returns it unchanged.
+    pub fn convert(&self, format: &str) -> Result<Self> {
+        if self.format() == format {
+            return Ok(self.clone());
+        }
+        self.convert_as(format, self.dtype()?, self.slope_inter()?)
+    }
+
+    /// [`Header::convert`], for voxels of another element type and scaling than the
+    /// header now describes.
+    pub(crate) fn convert_as(
+        &self,
+        format: &str,
+        dtype: DType,
+        scaling: Option<(f64, f64)>,
+    ) -> Result<Self> {
+        let mut out = Self::new(format)?;
+        match (self, &mut out) {
+            // One layout, read differently.
+            (Self::Nifti(from), Self::Nifti(to)) => {
+                *to = NiftiHeader {
+                    version: to.version,
+                    ..from.clone()
+                };
+            }
+            (Self::Analyze(from), Self::Analyze(to)) => {
+                *to = AnalyzeHeader::parse(&from.to_bytes(), to.flavor)?;
+            }
+            _ => {
+                let shape = self.shape()?;
+                out.set_shape(&shape)?;
+                let zooms = self.zooms();
+                match &out {
+                    // Three voxel sizes and a repetition time, if there are any yet.
+                    Self::Mgh(_) if zooms.len() >= 3 => {
+                        out.set_zooms(&zooms[..zooms.len().min(4)])?;
+                    }
+                    Self::Mgh(_) => {}
+                    _ => out.set_zooms(&zooms)?,
+                }
+                out.set_affine(&self.best_affine());
+                if let Some(Value::Text(text)) = self.get("descrip") {
+                    // NIfTI and Analyze both have 80 characters for it.
+                    let _ = out.set("descrip", &Value::Text(text));
+                }
+            }
+        }
+        out.set_dtype(dtype)?;
+        out.set_slope_inter(scaling)?;
+        Ok(out)
     }
 }
 

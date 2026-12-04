@@ -4,8 +4,12 @@
 //! (`wrapstruct.py`); here each format is a plain struct with one field per header
 //! field, parsed from and serialized to the file's bytes in either byte order.
 
+pub mod analyze;
+pub mod mgh;
 pub mod nifti;
 
+pub use analyze::AnalyzeHeader;
+pub use mgh::MghHeader;
 pub use nifti::NiftiHeader;
 
 use crate::dtype::DType;
@@ -162,5 +166,139 @@ impl Writer {
 
     pub fn put(&mut self, at: usize, bytes: &[u8]) {
         self.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+}
+
+/// How one field of a header kept as raw bytes is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    I16,
+    I32,
+    F32,
+    /// A character field of this many bytes.
+    Text(usize),
+    I16s(usize),
+    I32s(usize),
+    F32s(usize),
+}
+
+/// A named field at a byte offset. Headers with no need for typed fields are kept as
+/// the bytes of the file and read through a table of these, so what is not understood
+/// is still written back as it was.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Field {
+    pub name: &'static str,
+    pub at: usize,
+    pub kind: Kind,
+}
+
+/// Numbers out of a value, for a field of `count` of them.
+fn numbers(field: &Field, value: &Value, count: usize, whole: bool) -> crate::Result<Vec<f64>> {
+    let values = match value {
+        Value::Int(x) => vec![*x as f64],
+        Value::Float(x) => vec![*x],
+        Value::Ints(x) => x.iter().map(|&v| v as f64).collect(),
+        Value::Floats(x) => x.clone(),
+        Value::Text(_) => {
+            return Err(crate::Error::header(format!(
+                "header field {} takes numbers, not text",
+                field.name
+            )));
+        }
+    };
+    if values.len() != count {
+        return Err(crate::Error::header(format!(
+            "header field {} takes {count} value(s), not {}",
+            field.name,
+            values.len()
+        )));
+    }
+    if whole && values.iter().any(|v| v.fract() != 0.0) {
+        return Err(crate::Error::header(format!(
+            "header field {} takes whole numbers",
+            field.name
+        )));
+    }
+    Ok(values)
+}
+
+impl Field {
+    pub fn get(&self, bytes: &[u8], endian: Endian) -> Value {
+        let r = Reader { bytes, endian };
+        let at = self.at;
+        match self.kind {
+            Kind::I16 => Value::Int(i64::from(r.i16(at))),
+            Kind::I32 => Value::Int(i64::from(r.i32(at))),
+            Kind::F32 => Value::Float(f64::from(r.f32(at))),
+            Kind::Text(n) => Value::Text(text(&bytes[at..at + n])),
+            Kind::I16s(n) => Value::Ints((0..n).map(|i| i64::from(r.i16(at + 2 * i))).collect()),
+            Kind::I32s(n) => Value::Ints((0..n).map(|i| i64::from(r.i32(at + 4 * i))).collect()),
+            Kind::F32s(n) => Value::Floats((0..n).map(|i| f64::from(r.f32(at + 4 * i))).collect()),
+        }
+    }
+
+    pub fn set(&self, bytes: &mut [u8], endian: Endian, value: &Value) -> crate::Result<()> {
+        let at = self.at;
+        let fits = |v: f64, low: f64, high: f64| {
+            if (low..=high).contains(&v) {
+                Ok(v)
+            } else {
+                Err(crate::Error::header(format!(
+                    "{v} does not fit header field {}",
+                    self.name
+                )))
+            }
+        };
+        let put = |bytes: &mut [u8], at: usize, little: &[u8]| {
+            bytes[at..at + little.len()].copy_from_slice(little);
+            if endian == Endian::Big {
+                bytes[at..at + little.len()].reverse();
+            }
+        };
+        match self.kind {
+            Kind::Text(n) => {
+                let Value::Text(value) = value else {
+                    return Err(crate::Error::header(format!(
+                        "header field {} takes text",
+                        self.name
+                    )));
+                };
+                let raw: Option<Vec<u8>> =
+                    value.chars().map(|c| u8::try_from(c as u32).ok()).collect();
+                match raw {
+                    Some(raw) if raw.len() <= n => {
+                        bytes[at..at + n].fill(0);
+                        bytes[at..at + raw.len()].copy_from_slice(&raw);
+                    }
+                    _ => {
+                        return Err(crate::Error::header(format!(
+                            "header field {} takes at most {n} Latin-1 characters",
+                            self.name
+                        )));
+                    }
+                }
+            }
+            Kind::I16 | Kind::I16s(_) => {
+                let n = if let Kind::I16s(n) = self.kind { n } else { 1 };
+                for (i, v) in numbers(self, value, n, true)?.into_iter().enumerate() {
+                    let v = fits(v, f64::from(i16::MIN), f64::from(i16::MAX))? as i16;
+                    put(bytes, at + 2 * i, &v.to_le_bytes());
+                }
+            }
+            Kind::I32 | Kind::I32s(_) => {
+                let n = if let Kind::I32s(n) = self.kind { n } else { 1 };
+                for (i, v) in numbers(self, value, n, true)?.into_iter().enumerate() {
+                    let v = fits(v, f64::from(i32::MIN), f64::from(i32::MAX))? as i32;
+                    put(bytes, at + 4 * i, &v.to_le_bytes());
+                }
+            }
+            Kind::F32 | Kind::F32s(_) => {
+                let n = if let Kind::F32s(n) = self.kind { n } else { 1 };
+                for (i, v) in numbers(self, value, n, false)?.into_iter().enumerate() {
+                    put(bytes, at + 4 * i, &(v as f32).to_le_bytes());
+                }
+            }
+        }
+        Ok(())
     }
 }

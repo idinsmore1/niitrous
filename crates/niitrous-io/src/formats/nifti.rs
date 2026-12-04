@@ -5,16 +5,14 @@
 
 use std::sync::Arc;
 
-use crate::affine::close;
 use crate::compress::{self, Compression, Source, WriteOptions};
-use crate::dtype::{DType, VoxelData};
+use crate::dtype::VoxelData;
 use crate::error::{Error, Result};
 use crate::extension::{self, Extension};
 use crate::filename::Parts;
 use crate::header::{Endian, NiftiHeader};
-use crate::image::{Data, Header, Image};
+use crate::image::{Header, Image};
 use crate::proxy::ArrayProxy;
-use crate::scaling;
 
 /// Largest run of header extensions read from a `.hdr` file, which has no field
 /// saying where they end.
@@ -97,65 +95,24 @@ fn read_to_end(source: &Source, offset: u64) -> Result<Vec<u8>> {
     }
 }
 
-/// The header as it will be written for `image`, with the voxel data to write.
-fn prepare(
-    image: &Image,
-    single_file: bool,
-    dtype: Option<DType>,
-) -> Result<(NiftiHeader, VoxelData)> {
-    let Header::Nifti(header) = &image.header;
-    let mut header = header.clone();
-    let data = match (image.data(), dtype) {
-        // Straight from the file: the stored values with the scaling that goes with
-        // them. Nothing is recomputed, so nothing is lost.
-        (Data::Lazy(proxy), None) => proxy.read_unscaled()?,
-        (Data::Lazy(proxy), Some(dtype)) if dtype == proxy.dtype() => proxy.read_unscaled()?,
-        (Data::Lazy(proxy), Some(dtype)) => {
-            let stored = scaling::to_stored(&proxy.read()?, dtype)?;
-            header.set_slope_inter(stored.scaling);
-            stored.data
-        }
-        (Data::Loaded(data), None) => {
-            header.set_slope_inter(None);
-            data.clone()
-        }
-        (Data::Loaded(data), Some(dtype)) => {
-            let stored = scaling::to_stored(data, dtype)?;
-            header.set_slope_inter(stored.scaling);
-            stored.data
-        }
-    };
-    header.endian = Endian::NATIVE;
-    header.single_file = single_file;
-    header.set_dtype(data.dtype());
-    header.set_shape(image.shape())?;
-    // Only touch the stored transforms if they no longer say what the image says.
-    if !close(&header.best_affine(), &image.affine, 0.0) {
-        header.set_affine(&image.affine);
-    }
-    Ok((header, data))
-}
-
-fn options_for(path: &std::path::Path, options: &WriteOptions) -> WriteOptions {
+pub(crate) fn options_for(path: &std::path::Path, options: &WriteOptions) -> WriteOptions {
     WriteOptions {
         compression: Compression::from_path(path),
         ..*options
     }
 }
 
-/// Writes `image` to the file or pair of files that `parts` names.
-///
-/// `dtype` is the element type to store, with a scaling in the header if the values
-/// need one ([`scaling::to_stored`]); `None` keeps the image's own.
+/// Writes voxels under `header` to the file or pair of files that `parts` names.
 pub fn write(
-    image: &Image,
+    mut header: NiftiHeader,
+    data: &VoxelData,
+    extensions: &[Extension],
     parts: &Parts,
     options: &WriteOptions,
-    dtype: Option<DType>,
 ) -> Result<()> {
     let single_file = parts.kind() == ".nii";
-    let (mut header, data) = prepare(image, single_file, dtype)?;
-    let extensions: &[Extension] = &image.extensions;
+    header.endian = Endian::NATIVE;
+    header.single_file = single_file;
     let trailer = extension::to_bytes(extensions, header.endian)?;
     header.vox_offset = if single_file {
         (header.version.header_len() + trailer.len()) as f64
@@ -230,7 +187,9 @@ mod tests {
     fn pairs_and_nifti2() {
         let dir = tempfile::tempdir().unwrap();
         let mut original = image();
-        let Header::Nifti(header) = &mut original.header;
+        let Header::Nifti(header) = &mut original.header else {
+            panic!("a new image has a NIfTI header")
+        };
         header.version = Version::Two;
         for (written, read) in [
             ("p.hdr", "p.img"),
