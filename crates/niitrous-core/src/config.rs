@@ -78,6 +78,10 @@ pub struct Settings {
     pub resample_spline_order: u8,
 
     // --- output -----------------------------------------------------------------------
+    /// Store the voxels in the smallest type that holds every value exactly, such as
+    /// int16 for CT that DICOM rescaling turned into float64. `false` keeps the type
+    /// dicom2nifti gives.
+    pub narrow_dtype: bool,
     pub compression: Compression,
     /// gzip level, 1 (fastest) to 9 (smallest).
     pub gzip_level: u8,
@@ -120,6 +124,7 @@ impl Default for Settings {
             resample: false,
             resample_padding: 0.0,
             resample_spline_order: 0,
+            narrow_dtype: true,
             compression: Compression::Gzip,
             gzip_level: 6,
             gzip_indexed: true,

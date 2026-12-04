@@ -44,7 +44,9 @@ def dicom_series_to_nifti(
     requires ``nibabel``), ``NII_FILE`` if ``output_file`` is provided, and
     ``BVAL``/``BVEC`` (plus ``BVAL_FILE``/``BVEC_FILE``) for diffusion series.
     """
-    volume = read(original_dicom_directory, orientation=_orientation(reorient_nifti))
+    volume = read(
+        original_dicom_directory, orientation=_orientation(reorient_nifti), narrow_dtype=False
+    )
     result: dict[str, Any] = {"NII": volume.to_nibabel()}
     if output_file is not None:
         result["NII_FILE"] = os.fspath(volume.save(output_file, sidecar=False))
@@ -77,5 +79,6 @@ def convert_directory(
         compression="gzip" if compression else "none",
         orientation=_orientation(reorient),
         sidecar=False,
+        narrow_dtype=False,
         on_error="skip",
     )

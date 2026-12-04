@@ -39,6 +39,7 @@ class Settings:
     gzip_level: int
     gzip_indexed: bool
     zstd_level: int
+    narrow_dtype: bool
     output_naming: str
     sidecar: bool
     sidecar_per_instance: bool

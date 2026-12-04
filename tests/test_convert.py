@@ -41,11 +41,18 @@ def test_scan(series_dir):
 
 def test_read_native(series_dir):
     volume = nt.read(series_dir, orientation="native")
-    assert volume.data.dtype == np.uint16
+    # Stored as uint16, but every value fits in uint8.
+    assert volume.data.dtype == np.uint8
     assert np.array_equal(volume.data, expected_native())
     assert np.allclose(volume.affine, NATIVE_AFFINE)
     assert volume.tr_te == (2000.0, 30.0)
-    assert repr(volume) == "Volume(shape=(4, 6, 5), dtype=uint16)"
+    assert repr(volume) == "Volume(shape=(4, 6, 5), dtype=uint8)"
+
+
+def test_narrow_dtype(series_dir):
+    kept = nt.read(series_dir, orientation="native", narrow_dtype=False)
+    assert kept.data.dtype == np.uint16
+    assert np.array_equal(kept.data, expected_native())
 
 
 def test_read_reoriented(series_dir):
@@ -69,6 +76,20 @@ def test_rescale_gives_floats(tmp_path):
     volume = nt.read(tmp_path / "d", orientation="native")
     assert volume.data.dtype == np.float64
     assert np.array_equal(volume.data, pixels.transpose(2, 1, 0) * 0.5 - 10.0)
+
+
+def test_whole_number_rescale_is_stored_as_integers(tmp_path):
+    # CT-style rescaling: pydicom gives float64, every value a whole number.
+    pixels = write_series(tmp_path / "d", rescale=(1.0, -1024.0))
+    expected = pixels.transpose(2, 1, 0).astype(np.int64) - 1024
+    volume = nt.read(tmp_path / "d", orientation="native")
+    assert volume.data.dtype == np.int16
+    assert np.array_equal(volume.data, expected)
+    [result] = nt.convert(tmp_path / "d", tmp_path / "out")
+    assert nt.load(result.path).dtype == np.int16
+    legacy = nt.read(tmp_path / "d", orientation="native", narrow_dtype=False)
+    assert legacy.data.dtype == np.float64
+    assert np.array_equal(legacy.data, expected)
 
 
 def test_too_few_slices(tmp_path):

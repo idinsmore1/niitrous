@@ -163,6 +163,11 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
     } else {
         (data, shape, affine)
     };
+    let data = if settings.narrow_dtype {
+        dicom::pixels::narrow(data)
+    } else {
+        data
+    };
 
     let provenance = Provenance {
         version: VERSION.to_owned(),

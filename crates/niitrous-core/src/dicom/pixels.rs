@@ -221,22 +221,7 @@ pub fn do_scaling(data: VoxelData, slope: f64, intercept: f64) -> VoxelData {
     let maximum = high
         .max(minimum * slope + intercept)
         .max(high * slope + intercept);
-    let dtype = if minimum < 0 {
-        let magnitude = maximum.max(-(minimum + 1));
-        match magnitude {
-            m if m < 1 << 7 => DType::I8,
-            m if m < 1 << 15 => DType::I16,
-            m if m < 1 << 31 => DType::I32,
-            _ => DType::F32,
-        }
-    } else {
-        match maximum {
-            m if m < 1 << 8 => DType::U8,
-            m if m < 1 << 16 => DType::U16,
-            m if m < 1 << 32 => DType::U32,
-            _ => DType::F32,
-        }
-    };
+    let dtype = smallest_integer(minimum, maximum).unwrap_or(DType::F32);
     macro_rules! scale {
         ($v:expr, $t:ty) => {
             $v.iter_mut()
@@ -261,6 +246,82 @@ pub fn do_scaling(data: VoxelData, slope: f64, intercept: f64) -> VoxelData {
     data
 }
 
+/// The smallest integer type of at most 32 bits that holds every value from `minimum`
+/// to `maximum`: unsigned when nothing is negative, as `common.do_scaling` chooses.
+fn smallest_integer(minimum: i64, maximum: i64) -> Option<DType> {
+    if minimum < 0 {
+        match maximum.max(-(minimum + 1)) {
+            m if m < 1 << 7 => Some(DType::I8),
+            m if m < 1 << 15 => Some(DType::I16),
+            m if m < 1 << 31 => Some(DType::I32),
+            _ => None,
+        }
+    } else {
+        match maximum {
+            m if m < 1 << 8 => Some(DType::U8),
+            m if m < 1 << 16 => Some(DType::U16),
+            m if m < 1 << 32 => Some(DType::U32),
+            _ => None,
+        }
+    }
+}
+
+/// Stores `data` in a smaller type when one holds every value exactly: whole-number
+/// floats become integers, and integers move to a narrower integer type. Data with a
+/// fraction, NaN or infinity, complex and colour data, and data that no smaller type
+/// holds come back unchanged.
+pub fn narrow(data: VoxelData) -> VoxelData {
+    // The range as whole numbers, or None when some value is not one.
+    fn whole_range(values: impl ParallelIterator<Item = f64>) -> Option<(i64, i64)> {
+        let (low, high, whole) = values
+            .fold(
+                || (f64::INFINITY, f64::NEG_INFINITY, true),
+                |(lo, hi, whole), x| (lo.min(x), hi.max(x), whole && x.fract() == 0.0),
+            )
+            .reduce(
+                || (f64::INFINITY, f64::NEG_INFINITY, true),
+                |a, b| (a.0.min(b.0), a.1.max(b.1), a.2 && b.2),
+            );
+        // `fract` of an infinity is NaN, so `whole` is false for NaN and infinities.
+        // Anything beyond 2^53 is too wide for 32 bits anyway.
+        (whole && low <= high && low.abs() < 9.0e15 && high.abs() < 9.0e15)
+            .then_some((low as i64, high as i64))
+    }
+    fn int_range<T: Copy + Into<i128> + Send + Sync>(values: &[T]) -> Option<(i64, i64)> {
+        let (low, high) = values
+            .par_iter()
+            .map(|&x| {
+                let x: i128 = x.into();
+                (x, x)
+            })
+            .reduce(
+                || (i128::MAX, i128::MIN),
+                |a, b| (a.0.min(b.0), a.1.max(b.1)),
+            );
+        (low <= high).then(|| {
+            let clamp = |x: i128| x.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+            (clamp(low), clamp(high))
+        })
+    }
+    let range = match &data {
+        VoxelData::I8(v) => int_range(v),
+        VoxelData::U8(v) => int_range(v),
+        VoxelData::I16(v) => int_range(v),
+        VoxelData::U16(v) => int_range(v),
+        VoxelData::I32(v) => int_range(v),
+        VoxelData::U32(v) => int_range(v),
+        VoxelData::I64(v) => int_range(v),
+        VoxelData::U64(v) => int_range(v),
+        VoxelData::F32(v) => whole_range(v.par_iter().map(|&x| f64::from(x))),
+        VoxelData::F64(v) => whole_range(v.par_iter().copied()),
+        _ => None,
+    };
+    match range.and_then(|(low, high)| smallest_integer(low, high)) {
+        Some(dtype) if dtype.size() < data.dtype().size() => data.cast(dtype),
+        _ => data,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +342,45 @@ mod tests {
         assert_eq!(small, VoxelData::U8(vec![0, 10, 200]));
         let wide = do_scaling(VoxelData::U16(vec![0, 60000]), 2.0, 0.0);
         assert_eq!(wide, VoxelData::U32(vec![0, 120000]));
+    }
+
+    #[test]
+    fn narrowing_keeps_every_value() {
+        // CT after pydicom's rescaling: float64, whole numbers.
+        let ct = narrow(VoxelData::F64(vec![-1024.0, 0.0, 3071.0]));
+        assert_eq!(ct, VoxelData::I16(vec![-1024, 0, 3071]));
+        assert_eq!(
+            narrow(VoxelData::F32(vec![0.0, 255.0])),
+            VoxelData::U8(vec![0, 255])
+        );
+        assert_eq!(
+            narrow(VoxelData::U16(vec![3, 200])),
+            VoxelData::U8(vec![3, 200])
+        );
+        assert_eq!(
+            narrow(VoxelData::I32(vec![-3, 200])),
+            VoxelData::I16(vec![-3, 200])
+        );
+        // Nothing smaller holds it, or it is not whole: unchanged.
+        for data in [
+            VoxelData::F64(vec![0.5, 2.0]),
+            VoxelData::F64(vec![0.0, f64::INFINITY]),
+            VoxelData::U16(vec![0, 4095]),
+            VoxelData::I16(vec![0, 1000]),
+            VoxelData::U8(vec![1, 2]),
+            VoxelData::F32(vec![0.0, 70000.0]),
+            VoxelData::F64(vec![]),
+        ] {
+            assert_eq!(narrow(data.clone()), data);
+        }
+        assert!(matches!(
+            narrow(VoxelData::F32(vec![1.0, f32::NAN])),
+            VoxelData::F32(_)
+        ));
+        assert_eq!(
+            narrow(VoxelData::F64(vec![0.0, 70000.0])),
+            VoxelData::U32(vec![0, 70000])
+        );
     }
 
     #[test]

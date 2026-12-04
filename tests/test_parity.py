@@ -16,6 +16,11 @@ import pytest
 import niitrous as nt
 from conftest import LEGACY_DATA, parity_cases
 
+
+def read(*args, **kwargs) -> nt.Volume:
+    """``nt.read`` with dicom2nifti's element types, which these tests compare against."""
+    return nt.read(*args, narrow_dtype=False, **kwargs)
+
 nibabel = pytest.importorskip("nibabel")
 
 #: Stored ground truth that current dicom2nifti no longer reproduces.
@@ -78,7 +83,7 @@ def test_ground_truth(name, dicom_dir, truth, orientation):
         truth = truth.with_name(truth.name.replace("_ground_truth", "_ground_truth_reoriented"))
         if not truth.is_file():
             pytest.skip("no reoriented ground truth for this case")
-    volume = nt.read(dicom_dir, orientation=orientation, **OPTIONS.get(name, {}))
+    volume = read(dicom_dir, orientation=orientation, **OPTIONS.get(name, {}))
     if (name, orientation) in STALE:
         pytest.skip("stored ground truth is out of date; see test_live_dicom2nifti")
     _assert_same(volume, nibabel.load(truth))
@@ -97,7 +102,7 @@ def test_live_dicom2nifti(name, dicom_dir, truth, reorient, tmp_path):
     dicom2nifti = pytest.importorskip("dicom2nifti")
     import dicom2nifti.settings as legacy_settings
 
-    volume = nt.read(
+    volume = read(
         dicom_dir, orientation="LAS" if reorient else "native", **OPTIONS.get(name, {})
     )
     try:
@@ -134,20 +139,20 @@ def test_live_dicom2nifti(name, dicom_dir, truth, reorient, tmp_path):
 )
 def test_validation_failures(name, code, off):
     with pytest.raises(nt.ValidationError) as raised:
-        nt.read(LEGACY_DATA / name, **dict.fromkeys(off, False))
+        read(LEGACY_DATA / name, **dict.fromkeys(off, False))
     assert raised.value.code == code
     # Each check has a switch, and the error names it.
     assert raised.value.setting in nt.Settings.fields()
 
 
 def test_gantry_tilt_converts_when_allowed():
-    volume = nt.read(LEGACY_DATA / "failing/gantrytilting/001", validate_orthogonal=False)
+    volume = read(LEGACY_DATA / "failing/gantrytilting/001", validate_orthogonal=False)
     assert volume.data.ndim == 3
 
 
 def test_not_a_volume():
     with pytest.raises(nt.NiitrousError) as raised:
-        nt.read(LEGACY_DATA / "failing/notavolume/001", validate_orthogonal=False)
+        read(LEGACY_DATA / "failing/notavolume/001", validate_orthogonal=False)
     assert raised.value.code == "NOT_A_VOLUME"
 
 
@@ -166,7 +171,7 @@ def test_diffusion_files(name, tmp_path):
     # Whole b-values are written without a decimal point, as dicom2nifti wrote them.
     assert result.bval_path.read_text() == "0 1000\n"
 
-    nt.read(dicom_dir).save(tmp_path / "saved.nii.gz")
+    read(dicom_dir).save(tmp_path / "saved.nii.gz")
     assert np.allclose(np.loadtxt(tmp_path / "saved.bval"), truth_bval)
     assert np.allclose(np.loadtxt(tmp_path / "saved.bvec"), truth_bvec)
 
@@ -208,7 +213,7 @@ def test_resampling_like_dicom2nifti(name, padding, order, tmp_path):
     import dicom2nifti.settings as legacy_settings
 
     off = RESAMPLED[name]
-    volume = nt.read(
+    volume = read(
         LEGACY_DATA / name,
         orientation="LAS",
         resample=True,
@@ -236,7 +241,7 @@ def test_resampling_like_dicom2nifti(name, padding, order, tmp_path):
 def test_resampling_ground_truth():
     """The stored result of dicom2nifti's own (disabled) resampling test."""
     name = "failing/sliceincrement/002"
-    volume = nt.read(
+    volume = read(
         LEGACY_DATA / name,
         orientation="LAS",
         resample=True,
@@ -253,7 +258,7 @@ def test_resampling_ground_truth():
 def test_resampling_needs_the_checks_off():
     # With the checks on, the tilt is reported, not silently resampled away.
     with pytest.raises(nt.ValidationError) as raised:
-        nt.read(LEGACY_DATA / "failing/gantrytilting/001", resample=True)
+        read(LEGACY_DATA / "failing/gantrytilting/001", resample=True)
     assert raised.value.code == "NON_CUBICAL_IMAGE/GANTRY_TILT"
 
 
@@ -262,7 +267,7 @@ def test_ras_is_nibabel_canonical(name, dicom_dir, truth):
     """The default RAS output is what nibabel's ``as_closest_canonical`` gives, so
     readers that reorient to RAS (nnU-Net's ``NibabelIOWithReorient``) change nothing."""
     options = OPTIONS.get(name, {})
-    ras = nt.read(dicom_dir, **options)
+    ras = read(dicom_dir, **options)
     assert nibabel.aff2axcodes(ras.affine) == ("R", "A", "S")
 
     # Already canonical: nibabel leaves it alone.
@@ -270,7 +275,7 @@ def test_ras_is_nibabel_canonical(name, dicom_dir, truth):
     assert nibabel.as_closest_canonical(image) is image
 
     # And it is the canonical form of the volume as acquired.
-    native = nt.read(dicom_dir, orientation="native", **options)
+    native = read(dicom_dir, orientation="native", **options)
     canonical = nibabel.as_closest_canonical(nibabel.Nifti1Image(native.data, native.affine))
     assert np.array_equal(ras.data, np.asanyarray(canonical.dataobj))
     assert np.allclose(ras.affine, canonical.affine, atol=1e-6)
