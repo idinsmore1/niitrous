@@ -9,9 +9,9 @@
 //! }
 //! ```
 //!
-//! `dicom` holds every header element that is the same in all instances of the series;
-//! `dicom_per_instance` holds the rest, one array entry per instance in output slice
-//! order. Together they carry every header element except pixel data.
+//! `dicom` contains every header element shared across all instances in the series, and
+//! `dicom_per_instance` contains varying elements as arrays in output slice order.
+//! Together they include every header element except pixel data.
 //!
 //! Values: numbers for numeric VRs (including DS and IS), strings otherwise, arrays for
 //! multi-valued elements, nested arrays of objects for sequences, `null` for empty
@@ -35,7 +35,7 @@ use crate::vendor::Vendor;
 /// `{"vr": "OB", "length": N}`.
 pub const BULK_THRESHOLD_BYTES: usize = 1024;
 
-/// PixelData, FloatPixelData and DoubleFloatPixelData never go into the sidecar.
+/// PixelData, FloatPixelData, and DoubleFloatPixelData are always omitted from the sidecar.
 const PIXEL_DATA_TAGS: [Tag; 3] = [
     Tag(0x7FE0, 0x0010),
     Tag(0x7FE0, 0x0008),
@@ -58,7 +58,7 @@ pub struct Provenance {
     pub vendor: Vendor,
     pub orientation: Orientation,
     pub shape: Vec<usize>,
-    /// Voxel type: a numpy dtype name, or `rgba` for colour.
+    /// Voxel data type: a NumPy dtype name, or `rgba` for color.
     pub dtype: String,
     pub n_files: usize,
     pub source: String,
@@ -66,9 +66,9 @@ pub struct Provenance {
 
 /// Patient-identifying elements dropped by `sidecar_deidentify`.
 ///
-/// This is a convenience list of the usual direct identifiers. It is not the DICOM
-/// PS3.15 de-identification profile: dates, UIDs, free-text and private elements are
-/// kept and can still identify a patient.
+/// This is a convenience list of the usual direct identifiers. It does not implement the
+/// full DICOM PS3.15 de-identification profile: dates, UIDs, free-text fields, and
+/// private elements are retained and may still identify a patient.
 pub const IDENTIFYING_KEYWORDS: [&str; 30] = [
     "PatientName",
     "PatientID",
@@ -112,13 +112,14 @@ pub fn key_for(tag: Tag) -> String {
     }
 }
 
-/// `(GGGG,EEEE)` with upper-case hex digits.
+/// Formats a tag as `(GGGG,EEEE)` using uppercase hex digits.
 pub fn tag_key(tag: Tag) -> String {
     format!("({:04X},{:04X})", tag.group(), tag.element())
 }
 
-/// Whether an element is left out of the sidecar under these settings. Entries of
-/// `sidecar_exclude` match the keyword or the `(GGGG,EEEE)` form, ignoring case and spaces.
+/// Returns whether an element is excluded from the sidecar under the given settings.
+/// Entries of `sidecar_exclude` match the keyword or the `(GGGG,EEEE)` form, ignoring
+/// case and spaces.
 pub fn is_excluded(tag: Tag, settings: &Settings) -> bool {
     let key = key_for(tag);
     if settings.sidecar_deidentify && IDENTIFYING_KEYWORDS.contains(&key.as_str()) {
@@ -133,7 +134,7 @@ pub fn is_excluded(tag: Tag, settings: &Settings) -> bool {
 
 /// Splits per-instance headers into the elements shared by every instance and those that
 /// vary. A varying element becomes an array with one entry per instance (`null` where
-/// the instance lacks it). Keys keep the order in which they were first seen.
+/// the instance lacks it). Keys preserve their order of first appearance.
 pub fn split_constant_and_varying(
     instances: &[Map<String, Value>],
 ) -> (Map<String, Value>, Map<String, Value>) {
@@ -183,8 +184,8 @@ fn strings(element: &InMemElement) -> Value {
     }
 }
 
-/// Binary values: text when it plainly is text (private elements read without a VR
-/// usually are), otherwise the length, plus the bytes in hex when they are few.
+/// Encodes a binary element: as a string if it is printable ASCII with `VR::UN`, or as
+/// a `{"vr", "length"}` object (including `"hex"` up to [`BULK_THRESHOLD_BYTES`]).
 fn binary(element: &InMemElement) -> Value {
     let Ok(bytes) = element.to_bytes() else {
         return Value::Null;

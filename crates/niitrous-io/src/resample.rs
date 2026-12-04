@@ -336,7 +336,7 @@ pub fn resample(
         .first()
         .ok_or_else(|| unsupported("nothing to resample"))?;
     if images.iter().any(|i| i.data.dtype().is_colour()) {
-        return Err(unsupported("colour images cannot be resampled"));
+        return Err(unsupported("color images cannot be resampled"));
     }
     if images
         .iter()

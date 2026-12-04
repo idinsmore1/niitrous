@@ -1,7 +1,7 @@
 //! Voxel axis orientation.
 //!
-//! Ports `orientations.py`: telling which way an affine's voxel axes run, naming that
-//! with letters such as `RAS`, and flipping and reordering axes to change it.
+//! Ports `orientations.py`: determining which way an affine's voxel axes run, naming
+//! them with axis codes such as `RAS`, and flipping/permuting axes to reorient arrays.
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -17,8 +17,8 @@ pub enum Orientation {
     /// `reorient=True`).
     #[serde(rename = "LAS")]
     Las,
-    /// Right-anterior-superior ("RAS+"): voxel axes run towards the patient's right,
-    /// front and head. The default, and what most neuroimaging tools assume.
+    /// Right-anterior-superior ("RAS+"): voxel axes run toward the patient's right,
+    /// front, and head. The default, and what most neuroimaging tools assume.
     #[serde(rename = "RAS")]
     Ras,
     /// Keep the slice order and axes as acquired (dicom2nifti's `reorient=False`).
@@ -26,8 +26,8 @@ pub enum Orientation {
     Native,
 }
 
-/// Where one voxel axis goes: the world (or output) axis it runs along, and whether it
-/// runs backwards along it. One row of nibabel's orientation array.
+/// Direction of a single voxel axis: the world (or output) axis it aligns with, and
+/// whether it runs backward along it. One row of nibabel's orientation array.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AxisOrnt {
     pub axis: usize,
@@ -72,7 +72,7 @@ fn checked(ornt: &Ornt) -> Result<()> {
 /// axis it is closest to and its direction along it. Each world axis is given to one
 /// voxel axis only.
 pub fn io_orientation(affine: &Affine) -> Result<Ornt> {
-    let unusable = || Error::unsupported("cannot tell the image axes from the affine");
+    let unusable = || Error::unsupported("cannot determine image axes from the affine");
     let (rzs, _) = affine::to_matvec(affine);
     let zooms = affine::voxel_sizes(affine);
     let rs: Mat3 = std::array::from_fn(|r| {

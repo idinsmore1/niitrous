@@ -1,4 +1,4 @@
-"""The ``niitrous`` command: ``niitrous scan|convert|config``. Implemented in Rust."""
+"""Entry point for the ``niitrous`` CLI (implemented in Rust)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from . import _core
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the command line and return its exit status."""
+    """Run the ``niitrous`` CLI and return its process exit code."""
     args = list(sys.argv[1:] if argv is None else argv)
     return _core.cli_main(["niitrous", *args])
 

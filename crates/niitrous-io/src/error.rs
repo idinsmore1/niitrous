@@ -9,11 +9,11 @@ pub enum Error {
     #[error("{code}: {message}")]
     Unsupported { code: &'static str, message: String },
 
-    /// A header field holds something the format does not allow.
+    /// A header field contains a value disallowed by the format.
     #[error("invalid header: {0}")]
     Header(String),
 
-    /// The file is not an image this crate reads, or is cut short.
+    /// The file is truncated or not in a supported image format.
     #[error("{0}")]
     Format(String),
 

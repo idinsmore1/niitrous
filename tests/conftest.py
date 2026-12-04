@@ -19,7 +19,7 @@ def settings_file(tmp_path, monkeypatch) -> Path:
 
 
 def parity_cases() -> list[tuple[Path, Path]]:
-    """(dicom directory, ground-truth NIfTI) pairs from dicom2nifti's test data."""
+    """Return ``(dicom_dir, ground_truth_nifti)`` pairs from dicom2nifti's test data."""
     if not LEGACY_DATA.is_dir():
         return []
     cases = []
@@ -42,13 +42,13 @@ def write_series(
     rescale: tuple[float, float] | None = None,
     tilt: float = 0.0,
 ):
-    """Write an axial MR series with pydicom and return its pixels, shape
-    ``(slices, rows, columns)``.
+    """Write a synthetic axial MR series with pydicom and return its ``(slices, rows, columns)`` pixel array.
 
-    Slice ``k`` sits at z = 30 + 2k mm; the top-left voxel is at x = 10, y = 20 (LPS);
-    columns are 0.5 mm apart and rows 0.75 mm. ``skip_slice`` leaves one slice out, for
-    a gap. ``rescale`` is ``(slope, intercept)``. ``tilt`` moves each slice that many
-    mm along y relative to the one below, as a tilted CT gantry does.
+    Slice ``k`` is positioned at ``z = 30 + 2k`` mm with top-left voxel ``(10, 20)`` in
+    LPS coordinates, column spacing 0.5 mm, and row spacing 0.75 mm. ``skip_slice``
+    omits one slice index to create a gap. ``rescale`` sets ``(slope, intercept)``.
+    ``tilt`` shifts each slice along y by that many millimeters per slice to simulate
+    a tilted CT gantry.
     """
     import numpy as np
     import pydicom
@@ -92,14 +92,14 @@ def write_series(
         if rescale is not None:
             ds.RescaleSlope, ds.RescaleIntercept = rescale
         ds.PixelData = pixels[k].tobytes()
-        # Written out of position order, so the conversion has to sort.
+        # Write slices out of spatial order so conversion must sort them.
         pydicom.dcmwrite(directory / f"slice_{(k * 3) % slices}_{k}.dcm", ds, enforce_file_format=True)
     return pixels
 
 
 @pytest.fixture
 def series_dir(tmp_path) -> Path:
-    """A directory holding one synthetic series (see :func:`write_series`)."""
+    """Directory containing a single synthetic DICOM series (see :func:`write_series`)."""
     pytest.importorskip("pydicom")
     directory = tmp_path / "dicoms"
     write_series(directory)

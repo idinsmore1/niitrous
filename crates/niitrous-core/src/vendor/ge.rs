@@ -2,12 +2,12 @@
 //!
 //! A GE series with several stacks is 4D (`_four_d_to_nifti`), built by the generic 4D
 //! code. It is diffusion data when any file has a non-zero b-value in the private
-//! element (0043,1039); the gradient direction is in (0019,10BB..10BD)
+//! element (0043,1039), with gradient directions in (0019,10BB..10BD)
 //! (`_get_bvals_bvecs`).
 //!
 //! One departure from the original: in files with implicit VR it took the first *byte*
 //! of the b-value element, which is never zero, so every implicit-VR 4D series (fMRI
-//! included) got `.bval` / `.bvec` files. Here the value is read as the number it is.
+//! included) got `.bval` / `.bvec` files. Here the value is parsed numerically.
 
 use dicom_core::{Tag, VR};
 use dicom_object::InMemDicomObject;
@@ -19,7 +19,7 @@ use crate::dicom::sort;
 use crate::error::{Error, Result};
 use crate::result::Diffusion;
 
-/// Four values; the first is the b-value.
+/// Four-element tag whose first entry is the b-value.
 const B_VALUE: Tag = Tag(0x0043, 0x1039);
 const DIFFUSION_X: Tag = Tag(0x0019, 0x10bb);
 const DIFFUSION_Y: Tag = Tag(0x0019, 0x10bc);

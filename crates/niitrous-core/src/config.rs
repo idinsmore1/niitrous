@@ -28,7 +28,7 @@ pub use niitrous_io::orient::Orientation;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OnError {
-    /// Record the failure in the report and carry on with the other series.
+    /// Record the failure in the report and continue with the remaining series.
     Skip,
     /// Stop at the first failure.
     Raise,
@@ -44,18 +44,20 @@ pub enum LogLevel {
     Debug,
 }
 
-/// All user-tunable behaviour. Field names are the JSON keys and the Python keyword names.
+/// All user-configurable behavior. Field names match the JSON keys and Python keyword
+/// arguments.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     // --- validation -------------------------------------------------------------------
-    /// Master switch: `false` turns every `validate_*` check off.
+    /// Master switch: setting this to `false` disables all `validate_*` checks.
     pub strict: bool,
     /// Reject series with fewer than 4 slices (usually localizers).
     pub validate_slicecount: bool,
     /// Require all slices to be parallel.
     pub validate_orientation: bool,
-    /// Reject non-orthogonal volumes (gantry tilt). When off, the tilt goes into the affine.
+    /// Reject non-orthogonal volumes (e.g., gantry tilt). When disabled, the tilt is
+    /// preserved in the affine.
     pub validate_orthogonal: bool,
     /// Require a constant distance between slices.
     pub validate_slice_increment: bool,
@@ -79,9 +81,9 @@ pub struct Settings {
     pub compression: Compression,
     /// gzip level, 1 (fastest) to 9 (smallest).
     pub gzip_level: u8,
-    /// Write `.nii.gz` as independent gzip members, which niitrous reads back in
-    /// parallel and can seek in. Still an ordinary gzip file to every other reader.
-    /// Off writes a single member, as earlier versions did.
+    /// Write `.nii.gz` files as independent gzip members so niitrous can seek and
+    /// decompress them in parallel while remaining standard gzip for other readers.
+    /// Set to `false` to write a single member.
     pub gzip_indexed: bool,
     /// Zstandard level, 1 (fastest) to 22 (smallest), for `compression = "zstd"`.
     pub zstd_level: u8,
@@ -91,14 +93,14 @@ pub struct Settings {
     pub sidecar: bool,
     /// Include headers that differ between slices, as one array per element.
     pub sidecar_per_instance: bool,
-    /// DICOM keywords or `(GGGG,EEEE)` tags to leave out of the sidecar.
+    /// DICOM keywords or `(GGGG,EEEE)` tags to exclude from the sidecar.
     pub sidecar_exclude: Vec<String>,
-    /// Leave the common patient-identifying elements out of the sidecar.
+    /// Exclude common patient-identifying DICOM elements from the sidecar.
     pub sidecar_deidentify: bool,
 
     // --- runtime ----------------------------------------------------------------------
     pub on_error: OnError,
-    /// Worker threads; 0 means one per core.
+    /// Number of worker threads (0 uses one per CPU core).
     pub threads: usize,
     pub log_level: LogLevel,
 }
@@ -134,7 +136,7 @@ impl Default for Settings {
     }
 }
 
-/// The validation checks that are actually in force, after applying `strict`.
+/// Effective validation checks after applying `strict`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Checks {
     pub slicecount: bool,
@@ -145,7 +147,7 @@ pub struct Checks {
     pub multiframe_implicit: bool,
 }
 
-/// Settings read from a file, plus what was noticed while reading.
+/// Settings loaded from disk along with file status and any unrecognized keys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
     pub settings: Settings,
@@ -193,7 +195,7 @@ impl Settings {
         let (settings, unknown) = self.apply(overrides)?;
         if let Some(key) = unknown.first() {
             return Err(Error::Config(format!(
-                "unknown setting `{key}`; valid settings are: {}",
+                "unknown setting `{key}`. Valid settings: {}",
                 Self::field_names().join(", ")
             )));
         }
@@ -211,7 +213,8 @@ impl Settings {
         Self::default().apply(&map)
     }
 
-    /// Loads the user's settings file (see [`config_path`]); defaults if it does not exist.
+    /// Loads the user's settings file from [`config_path`], returning defaults if the
+    /// file does not exist.
     pub fn load() -> Result<Loaded> {
         Self::load_from(&config_path()?)
     }
@@ -285,7 +288,7 @@ impl Settings {
         }
         if !self.resample_padding.is_finite() {
             return Err(Error::Config(
-                "invalid value for `resample_padding`: not finite".into(),
+                "invalid value for `resample_padding`: must be a finite number".into(),
             ));
         }
         naming::validate_template(&self.output_naming)
@@ -324,8 +327,9 @@ fn with_path(error: Error, path: &Path) -> Error {
     }
 }
 
-/// Where the settings file lives: `$NIITROUS_CONFIG`, else
-/// `$XDG_CONFIG_HOME/niitrous/settings.json`, else `~/.config/niitrous/settings.json`.
+/// Returns the settings file path, checking `$NIITROUS_CONFIG`, then
+/// `$XDG_CONFIG_HOME/niitrous/settings.json`, and finally
+/// `~/.config/niitrous/settings.json`.
 ///
 /// `~/.config` is used on every platform, macOS included, so the path is the same
 /// everywhere and easy to find.
@@ -346,7 +350,7 @@ fn resolve_config_path(
         None => home
             .ok_or_else(|| {
                 Error::Config(format!(
-                    "cannot find the home directory; set {ENV_CONFIG} to the settings file path"
+                    "cannot determine the home directory. Set {ENV_CONFIG} to specify the settings file path."
                 ))
             })?
             .join(".config"),

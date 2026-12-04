@@ -29,10 +29,12 @@ pub(crate) fn write_nifti(
 ) -> PyResult<()> {
     let dtype = DType::from_name(dtype)
         .ok_or_else(|| PyTypeError::new_err(format!("cannot store {dtype} data in NIfTI")))?;
-    if shape.iter().product::<usize>() * dtype.size() != data.len() {
-        return Err(PyValueError::new_err(
-            "the data size does not match the shape",
-        ));
+    let expected = shape.iter().product::<usize>() * dtype.size();
+    if expected != data.len() {
+        return Err(PyValueError::new_err(format!(
+            "data size ({} bytes) does not match shape {shape:?} ({expected} bytes)",
+            data.len()
+        )));
     }
     let image = Image {
         dtype,

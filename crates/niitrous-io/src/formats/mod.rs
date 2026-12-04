@@ -1,8 +1,8 @@
-//! Reading and writing image files: telling the format, then handing over to it.
+//! Reading and writing image files: detecting the format and dispatching to its handler.
 //!
-//! Ports `loadsave.load` and `loadsave.save`. The format of a file being read is told
-//! from its content, as is its compression; the name only says where a two-file
-//! image's other half is. The format of a file being written comes from its name.
+//! Ports `loadsave.load` and `loadsave.save`. When reading, format and compression are
+//! detected from file contents; the filename is only used to locate the companion file
+//! of a two-file image. When writing, the format is determined from the filename.
 
 pub mod analyze;
 pub mod mgh;
@@ -20,7 +20,7 @@ use crate::header::{AnalyzeHeader, MghHeader, NiftiHeader};
 use crate::image::{Data, Header, Image};
 use crate::scaling;
 
-/// Enough of a file to tell its format and hold any fixed-size header.
+/// Enough leading bytes to detect the file format and hold any fixed-size header.
 const SNIFF: usize = 544;
 
 /// Reads an image. The voxel data stays in the file until it is asked for.

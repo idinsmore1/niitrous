@@ -22,9 +22,9 @@ pub enum DType {
     C64,
     /// Complex: real and imaginary parts as two `f64`.
     C128,
-    /// Colour: red, green, blue bytes per voxel.
+    /// Color: red, green, blue bytes per voxel.
     Rgb,
-    /// Colour: red, green, blue, alpha bytes per voxel.
+    /// Color: red, green, blue, alpha bytes per voxel.
     Rgba,
 }
 
@@ -46,7 +46,7 @@ impl DType {
         Self::Rgba,
     ];
 
-    /// The numpy name; `rgb` and `rgba` for colour.
+    /// Returns the NumPy dtype name (or `rgb` / `rgba` for color types).
     pub fn name(self) -> &'static str {
         match self {
             Self::I8 => "int8",
@@ -126,7 +126,7 @@ impl DType {
 
     /// `numpy.promote_types`: the smallest type that holds both. The one departure is
     /// uint32 with a signed type of 32 bits or fewer, which numpy sends to int64 and
-    /// this sends to float64. Colour wins over everything.
+    /// this sends to float64. Color types always take precedence.
     pub fn promote(self, other: Self) -> Self {
         use DType::*;
         if self == other {
@@ -212,12 +212,12 @@ pub enum VoxelData {
     Rgba(Vec<[u8; 4]>),
 }
 
-/// Colour voxels as a flat `r, g, b, a, r, ...` byte vector, without copying.
+/// Color voxels as a flat `r, g, b, a, r, ...` byte vector, without copying.
 pub fn rgba_into_bytes(voxels: Vec<[u8; 4]>) -> Vec<u8> {
     bytemuck::allocation::cast_vec(voxels)
 }
 
-/// Colour voxels as a flat `r, g, b, r, ...` byte vector, without copying.
+/// Color voxels as a flat `r, g, b, r, ...` byte vector, without copying.
 pub fn rgb_into_bytes(voxels: Vec<[u8; 3]>) -> Vec<u8> {
     bytemuck::allocation::cast_vec(voxels)
 }
@@ -290,7 +290,7 @@ macro_rules! cast_real {
             DType::F64 => VoxelData::F64($source.iter().map(|&x| x as f64).collect()),
             DType::C64 => VoxelData::C64($source.iter().map(|&x| [x as f32, 0.0]).collect()),
             DType::C128 => VoxelData::C128($source.iter().map(|&x| [x as f64, 0.0]).collect()),
-            DType::Rgb | DType::Rgba => unreachable!("numeric data is never cast to colour"),
+            DType::Rgb | DType::Rgba => unreachable!("numeric data is never cast to color"),
         }
     };
 }
@@ -384,8 +384,8 @@ impl VoxelData {
     }
 
     /// Converts element-wise, as numpy's `astype` does: real to complex gets a zero
-    /// imaginary part, complex to real keeps the real part. Colour data is returned as
-    /// is, and so is anything asked to become colour.
+    /// imaginary part, complex to real keeps the real part. Color data is returned as
+    /// is, and so is anything cast to a color type.
     pub fn cast(self, to: DType) -> Self {
         if self.dtype() == to || to.is_colour() || self.dtype().is_colour() {
             return self;
@@ -409,7 +409,7 @@ impl VoxelData {
                 DType::C64 => Self::C64(v.iter().map(|c| [c[0] as f32, c[1] as f32]).collect()),
                 _ => Self::F64(v.iter().map(|c| c[0]).collect()).cast(to),
             },
-            Self::Rgb(_) | Self::Rgba(_) => unreachable!("colour is returned above"),
+            Self::Rgb(_) | Self::Rgba(_) => unreachable!("color is returned above"),
         }
     }
 

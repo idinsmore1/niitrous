@@ -92,7 +92,7 @@ pub fn from_matvec(matrix: &Mat3, vector: [f64; 3]) -> Affine {
     affine
 }
 
-/// The inverse of an affine whose last row is `0 0 0 1`; `None` if it is singular.
+/// Returns the inverse of a standard affine (last row `[0, 0, 0, 1]`), or `None` if it is singular.
 pub fn invert(affine: &Affine) -> Option<Affine> {
     let (matrix, vector) = to_matvec(affine);
     let inverse = invert3(&matrix)?;
@@ -101,7 +101,7 @@ pub fn invert(affine: &Affine) -> Option<Affine> {
     Some(from_matvec(&inverse, moved))
 }
 
-/// Where the affine sends a point (`affines.apply_affine`).
+/// Transforms a 3D point by `affine` (`affines.apply_affine`).
 pub fn apply(affine: &Affine, point: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|r| (0..3).map(|c| affine[r][c] * point[c]).sum::<f64>() + affine[r][3])
 }
@@ -116,9 +116,9 @@ pub fn voxel_sizes(affine: &Affine) -> [f64; 3] {
     })
 }
 
-/// The affine nibabel gives an image without one (`volumeutils.shape_zoom_affine`):
-/// axes scaled by `zooms`, the centre voxel at the origin, and with `x_flip` the first
-/// axis running right to left (radiological).
+/// Builds nibabel's default affine (`volumeutils.shape_zoom_affine`): axes scaled by
+/// `zooms`, the center voxel at the origin, and (when `x_flip` is true) the first axis
+/// running right to left.
 pub fn shape_zoom_affine(shape: &[usize], zooms: &[f64], x_flip: bool) -> Affine {
     let mut affine = IDENTITY;
     for (axis, row) in affine.iter_mut().enumerate().take(3) {

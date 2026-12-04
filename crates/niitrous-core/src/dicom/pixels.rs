@@ -1,7 +1,7 @@
 //! Decoding pixel data and applying the stored-value transforms.
 //!
 //! Ports `common.get_volume_pixeldata`, `_get_slice_pixeldata`, `apply_scaling` (which
-//! is pydicom's `apply_modality_lut`), `do_scaling` and `get_numpy_type`.
+//! is pydicom's `apply_modality_lut`), `do_scaling`, and `get_numpy_type`.
 
 use dicom_dictionary_std::tags;
 use dicom_object::DefaultDicomObject;
@@ -20,7 +20,7 @@ fn unsupported(message: impl Into<String>) -> Error {
 }
 
 /// The stored pixel values of one file: `frames * rows * columns` elements, row by row,
-/// in the integer type the file declares. Colour images come back as RGBA.
+/// in the integer type the file declares. Color images are returned as RGBA.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decoded {
     pub rows: usize,
@@ -87,7 +87,7 @@ pub fn decode(obj: &DefaultDicomObject) -> Result<Decoded> {
     };
     if data.len() != pixels {
         return Err(unsupported(format!(
-            "pixel data holds {} values, expected {frames}x{rows}x{columns}",
+            "pixel data contains {} values, expected {frames}x{rows}x{columns}",
             data.len()
         )));
     }

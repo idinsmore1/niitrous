@@ -1,7 +1,7 @@
-//! Output file names.
+//! Output filenames.
 //!
 //! [`normalize`] is dicom2nifti's `_remove_accents` (`convert_dir.py`) with one change:
-//! periods survive, so `"Body Ax 1.0"` becomes `body_ax_1.0`, not `body_ax_10`.
+//! periods are preserved, so `"Body Ax 1.0"` becomes `body_ax_1.0`, not `body_ax_10`.
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -12,7 +12,7 @@ pub const DEFAULT_TEMPLATE: &str = "{series_number}_{series_description_normaliz
 pub const PLACEHOLDERS: [&str; 7] = [
     "series_number",
     "series_description_normalized",
-    // As dicom2nifti named its files: periods dropped. For `niitrous.compat`.
+    // Legacy dicom2nifti naming with periods removed, used by `niitrous.compat`.
     "series_description_legacy",
     "series_uid",
     "protocol_name",
@@ -26,7 +26,7 @@ pub const PLACEHOLDERS: [&str; 7] = [
 /// 1. spaces become `_`
 /// 2. NFKD-normalize and drop everything that is not ASCII (this strips accents)
 /// 3. trim whitespace, lowercase
-/// 4. drop every character except `[a-z0-9_]`, whitespace, `-` and `.`
+/// 4. drop every character except `[a-z0-9_]`, whitespace, `-`, and `.`
 /// 5. collapse each run of `-` and whitespace into one `-`
 ///
 /// Then, beyond dicom2nifti: leading and trailing periods are trimmed, so the result is
@@ -36,7 +36,7 @@ pub fn normalize(text: &str) -> String {
 }
 
 /// Exactly dicom2nifti's `_remove_accents`: like [`normalize`], but periods are dropped.
-/// Used by the compatibility layer so migrated scripts keep their file names.
+/// Used by the compatibility layer so migrated scripts produce identical filenames.
 pub fn normalize_legacy(text: &str) -> String {
     normalize_impl(text, false)
 }
@@ -130,7 +130,7 @@ impl NameFields {
     }
 }
 
-/// Checks that a template is well formed and uses only known placeholders.
+/// Validates that a template is well-formed and uses only known placeholders.
 pub fn validate_template(template: &str) -> Result<(), String> {
     render_with(template, |name| {
         PLACEHOLDERS.contains(&name).then(String::new)
@@ -171,7 +171,7 @@ fn render_with(template: &str, lookup: impl Fn(&str) -> Option<String>) -> Resul
         let name = &after[..close];
         let value = lookup(name).ok_or_else(|| {
             format!(
-                "unknown placeholder `{{{name}}}`; use one of: {}",
+                "unknown placeholder `{{{name}}}`. Valid placeholders: {}",
                 PLACEHOLDERS.join(", ")
             )
         })?;
@@ -204,8 +204,8 @@ mod tests {
         assert_eq!(normalize_legacy("Body Ax 1.0"), "body_ax_10");
     }
 
-    /// Outputs of the Python original for these inputs; `normalize_legacy` must match
-    /// them exactly, and `normalize` may differ only by periods.
+    /// Reference outputs from the original Python implementation. `normalize_legacy`
+    /// must match them exactly, and `normalize` may differ only by retaining periods.
     #[test]
     fn matches_remove_accents() {
         for (input, legacy, ours) in [

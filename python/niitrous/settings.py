@@ -1,7 +1,7 @@
-"""The settings in effect.
+"""Active settings resolution and scoped overrides.
 
-Precedence, lowest to highest: built-in defaults, the settings file, an enclosing
-:func:`override` block, then arguments passed to the call itself.
+Precedence (lowest to highest): built-in defaults, the settings file, enclosing
+:func:`override` blocks, and per-call keyword arguments.
 """
 
 from __future__ import annotations
@@ -20,21 +20,21 @@ _override: ContextVar[Settings | None] = ContextVar("niitrous_settings_override"
 
 
 def current() -> Settings:
-    """The settings a call would use right now, before its own arguments."""
+    """Return the currently active settings (from overrides or the config file), before per-call arguments."""
     active = _override.get()
     return active if active is not None else config.load()
 
 
 @contextmanager
 def override(settings: Settings | None = None, /, **options: Any) -> Iterator[Settings]:
-    """Change settings for the calls inside a ``with`` block.
+    """Temporarily override settings within a ``with`` block.
 
     ::
 
         with niitrous.settings.override(strict=False, orientation="RAS"):
             niitrous.convert("study/", "out/")
 
-    Blocks nest, and the change is local to the current thread or async task.
+    Overrides can be nested, and changes are scoped to the current thread or async task.
     """
     token = _override.set(resolve(settings, options))
     try:
@@ -44,6 +44,6 @@ def override(settings: Settings | None = None, /, **options: Any) -> Iterator[Se
 
 
 def resolve(settings: Settings | None, options: dict[str, Any]) -> Settings:
-    """``settings`` (or the current settings) with ``options`` applied on top."""
+    """Return ``settings`` (or :func:`current` if ``None``) with keyword ``options`` applied."""
     base = settings if settings is not None else current()
     return base.replace(**options) if options else base

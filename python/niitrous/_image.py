@@ -1,4 +1,4 @@
-"""Reading and writing images: the functions around the classes in ``_core``."""
+"""Python wrappers for image I/O helpers backed by ``_core``."""
 
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ __all__ = ["save"]
 
 
 def save(image: Image, path: str | os.PathLike[str], *, dtype: Any = None, **options: Any) -> Path:
-    """Write ``image`` to ``path`` and return the path. Same as ``image.save(path)``.
+    """Save ``image`` to ``path`` and return the written :class:`~pathlib.Path`.
 
-    ``dtype`` stores the voxels as another element type, scaled if they do not fit.
+    Equivalent to ``image.save(path, dtype=dtype, **options)``. If ``dtype`` is
+    specified, voxel data is cast to that data type and rescaled with slope/intercept
+    headers if values do not fit without loss.
     """
     return Path(image.save(os.fspath(path), dtype=dtype, **options))

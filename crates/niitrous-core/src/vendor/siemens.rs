@@ -220,7 +220,7 @@ fn mosaic_block(instance: &Instance) -> Result<(VoxelData, Layout)> {
         return Err(not_supported("unexpected pixel data dimensions"));
     }
     let data = match &decoded.data {
-        VoxelData::Rgba(_) => return Err(not_supported("colour mosaic")),
+        VoxelData::Rgba(_) => return Err(not_supported("color mosaic")),
         other => crate::map_voxel_type!(other, v => untile(v, decoded.columns, layout)),
     };
     Ok((data, layout))
@@ -276,7 +276,7 @@ fn mosaic_affine(instance: &Instance, layout: Layout) -> Result<Affine> {
 fn acquisition_number(instance: &Instance) -> Result<i64> {
     int(&instance.obj, tags::ACQUISITION_NUMBER).ok_or_else(|| Error::Unsupported {
         code: "UNSUPPORTED_DATA",
-        message: "a mosaic file has no AcquisitionNumber".into(),
+        message: "mosaic file is missing AcquisitionNumber".into(),
     })
 }
 
@@ -290,7 +290,7 @@ fn sorted_mosaics(instances: Vec<Instance>) -> Result<Vec<Instance>> {
     if let Some(pair) = keyed.windows(2).find(|pair| pair[0].0 >= pair[1].0) {
         return Err(
             ValidationError::new(ValidationCode::InconsistentAcquisitionNumbers)
-                .with_detail(format!("acquisition number {} is used twice", pair[0].0))
+                .with_detail(format!("duplicate acquisition number {}", pair[0].0))
                 .with_files(vec![
                     pair[0].1.header.path.clone(),
                     pair[1].1.header.path.clone(),
@@ -321,7 +321,7 @@ fn convert_mosaic(instances: Vec<Instance>) -> Result<Converted> {
             block_layout.size_z,
         ) != (layout.size_x, layout.size_y, layout.size_z)
         {
-            return Err(not_supported("the mosaics differ in size"));
+            return Err(not_supported("mosaic files have inconsistent dimensions"));
         }
         data.write_at(index * block_len, &block.cast(dtype));
     }
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(axial_position(PROTOCOL, 0).unwrap(), -20.5);
         assert_eq!(axial_position(PROTOCOL, 1).unwrap(), -17.5);
         assert_eq!(axial_position(PROTOCOL, 10).unwrap(), 9.5);
-        // Not given: zero, as for a slice through the isocentre.
+        // Omitted values default to zero, as for a slice through the isocenter.
         assert_eq!(axial_position(PROTOCOL, 5).unwrap(), 0.0);
         assert!(slice_count("sSliceArray.lSize = x").is_err());
         assert!(axial_position("sSliceArray.asSlice[0].sPosition.dTra = abc", 0).is_err());
@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn tiles_become_slices() {
-        // A 4x4 mosaic of 2x2 tiles holding three slices; the fourth tile is unused.
+        // A 4x4 mosaic of 2x2 tiles containing three slices, with the fourth tile unused.
         #[rustfmt::skip]
         let mosaic: Vec<u16> = vec![
             1, 2,   5, 6,

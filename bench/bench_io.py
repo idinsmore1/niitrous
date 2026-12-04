@@ -1,20 +1,20 @@
-"""Time niitrous against nibabel at reading and writing image files.
+"""Benchmark niitrous vs. nibabel for neuroimaging file I/O.
 
     uv sync --group bench
     uv run python bench/bench_io.py [--shape 256 256 200 4] [--repeat 3] [--dtype int16]
 
-One synthetic volume is written in each layout a file is likely to come in:
-uncompressed, gzip as other tools write it (one member), gzip as niitrous writes it
-(indexed members), and Zstandard. Each is then timed for
+Generates a synthetic volume and writes it in four common layouts: uncompressed,
+single-member gzip (standard), indexed multi-member gzip (niitrous default), and
+Zstandard. Each layout is benchmarked on:
 
-- ``header``: opening the file and reading shape and affine, no voxels;
-- ``load``: the whole array, as stored;
-- ``fdata``: the whole array as float32 (scaled);
-- ``slice``: one axial slice of the last volume;
-- ``save``: writing the array to a new file of that layout.
+- ``header``: opening the file and reading shape and affine without loading voxels
+- ``load``: reading the full voxel array in its stored dtype
+- ``fdata``: reading and scaling the full array as float32
+- ``slice``: reading a single axial slice from the last volume
+- ``save``: writing the array back to disk in the same layout
 
-Times are the best of ``--repeat`` runs, with the file in the page cache. nibabel's
-slice timings do not use ``indexed_gzip``; install it to see nibabel with it.
+Reported times are the best of ``--repeat`` warm-cache runs. Nibabel's slice timings do
+not use ``indexed_gzip`` unless it is installed separately.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def best(repeat: int, run: Callable[[], object]) -> float:
 
 
 def volume(shape: tuple[int, ...], dtype: str) -> np.ndarray:
-    """Smooth-ish content, so it compresses about as scans do."""
+    """Generate smooth synthetic voxel data with realistic compressibility."""
     rng = np.random.default_rng(0)
     steps = rng.integers(-3, 4, size=shape, dtype=np.int16)
     return np.cumsum(steps, axis=0, dtype=np.int64).astype(dtype)
@@ -56,7 +56,7 @@ def main() -> int:
     try:
         import nibabel
     except ImportError:
-        print("nibabel is not installed; run `uv sync --group bench`", file=sys.stderr)
+        print("nibabel is not installed. Run `uv sync --group bench`.", file=sys.stderr)
         return 1
 
     shape = tuple(args.shape)

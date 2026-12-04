@@ -296,14 +296,14 @@ fn inflate_member(file: &File, member: Member, skip: usize, target: &mut [u8]) -
             _ if progressed => {}
             _ => {
                 return Err(invalid(
-                    "a member is truncated or longer than its header says",
+                    "gzip member is truncated or exceeds its declared length",
                 ));
             }
         }
     }
     let crc = u32::from_le_bytes(trailer[..4].try_into().expect("four bytes"));
     if inflate.total_out() as usize != len || crc32fast::hash(data) != crc {
-        return Err(invalid("a member does not match its checksum"));
+        return Err(invalid("gzip member failed CRC-32 verification"));
     }
     if !whole {
         target.copy_from_slice(&scratch[skip..skip + target.len()]);

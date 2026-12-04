@@ -1,9 +1,9 @@
 //! niitrous-io: reading and writing neuroimaging volumes.
 //!
-//! The image layer under niitrous, independent of DICOM: element types and voxel
-//! buffers, affines, compression, NIfTI files, reorientation and resampling. It is being
-//! grown into a Rust counterpart of [nibabel](https://nipy.org/nibabel/); each module
-//! names the nibabel functions it ports.
+//! The DICOM-independent image I/O layer for niitrous: element types, voxel buffers,
+//! affines, compression, NIfTI/Analyze/MGH files, reorientation, and resampling.
+//! Designed as a Rust counterpart to [nibabel](https://nipy.org/nibabel/), with each
+//! module noting the nibabel functions it ports.
 
 pub mod affine;
 pub mod compress;

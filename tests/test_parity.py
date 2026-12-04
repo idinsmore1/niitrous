@@ -185,9 +185,9 @@ RESAMPLED = {
 
 
 def _assert_resampled_like(volume: nt.Volume, image, padding: float, atol: float = 1e-6) -> None:
-    """Same grid and same values as the reference, except on the outer faces of the
-    input: there dicom2nifti fills voxels with padding or not by rounding error, and
-    niitrous always keeps them."""
+    """Check that grid and values match the reference, allowing differences on the outer
+    faces where dicom2nifti inconsistently pads due to floating-point rounding while
+    niitrous keeps the voxels."""
     expected = np.asanyarray(image.dataobj)
     assert volume.data.shape == expected.shape
     if atol < 1:

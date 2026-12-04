@@ -1,5 +1,6 @@
-//! The `niitrous` command. A library so the Python package can ship the same command
-//! (`niitrous._core.cli_main`) without a second implementation.
+//! The `niitrous` CLI. Exposed as a library so the Python package can invoke the
+//! same entry point (`niitrous._core.cli_main`) without maintaining a second
+//! implementation.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ use serde_json::{Map, Value};
 #[command(
     name = "niitrous",
     version,
-    about = "Fast DICOM to NIfTI conversion, and a look inside image files"
+    about = "Fast DICOM-to-NIfTI converter and neuroimaging file inspector"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -45,15 +46,15 @@ enum Command {
         #[command(flatten)]
         options: SettingOptions,
     },
-    /// Describe image files: NIfTI, Analyze, MGH. Reads headers only
+    /// Inspect NIfTI, Analyze, and MGH image headers without loading voxel data
     Info {
         /// Image files
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// Print every header field too
+        /// Include all raw header fields
         #[arg(long)]
         header: bool,
-        /// Print the description as JSON
+        /// Print output as JSON
         #[arg(long)]
         json: bool,
     },
@@ -66,11 +67,11 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ConfigAction {
-    /// Print the path of the settings file
+    /// Print the path to the settings file
     Path,
-    /// Print the settings in effect, as JSON
+    /// Print the active settings as JSON
     Show,
-    /// Write a settings file with the defaults
+    /// Create a settings file with default values
     Init {
         /// Overwrite an existing file
         #[arg(long)]
@@ -78,19 +79,19 @@ enum ConfigAction {
     },
 }
 
-/// Per-run overrides of the settings file.
+/// Per-run overrides for settings loaded from disk.
 #[derive(Args)]
 struct SettingOptions {
-    /// Voxel orientation of the output: RAS (default), LAS or native
+    /// Output voxel orientation: RAS (default), LAS, or native
     #[arg(long, value_name = "CODE")]
     orientation: Option<String>,
-    /// Turn off all input validation checks
+    /// Disable all input validation checks
     #[arg(long)]
     lenient: bool,
     /// Do not write JSON sidecars
     #[arg(long)]
     no_sidecar: bool,
-    /// Worker threads (0 = one per core)
+    /// Number of worker threads (0 = one per CPU core)
     #[arg(short = 'j', long, value_name = "N")]
     threads: Option<usize>,
     /// Override any setting, e.g. --set gzip_level=1 (repeatable)
@@ -122,7 +123,7 @@ impl SettingOptions {
         Ok(map)
     }
 
-    /// The settings file with these options applied on top.
+    /// Loads the settings file and applies these CLI overrides.
     fn settings(&self) -> Result<Settings> {
         load()?.with_overrides(&self.overrides()?)
     }
@@ -154,8 +155,8 @@ where
     ExitCode::from(run_status(args))
 }
 
-/// Like [`run`], returning the exit status as a number: 0 on success, 1 on failure,
-/// 2 on a usage error.
+/// Runs the CLI like [`run`], returning a numeric exit code: 0 on success, 1 on error,
+/// or 2 on invalid arguments.
 pub fn run_status<I, T>(args: I) -> u8
 where
     I: IntoIterator<Item = T>,
@@ -223,7 +224,7 @@ fn execute(command: Command) -> Result<()> {
             if failed > 0 {
                 return Err(Error::Unsupported {
                     code: "SERIES_FAILED",
-                    message: format!("{failed} of {} series failed", outcomes.len()),
+                    message: format!("{failed} of {} series failed to convert", outcomes.len()),
                 });
             }
             Ok(())
@@ -269,7 +270,7 @@ fn execute(command: Command) -> Result<()> {
                 let path = config::config_path()?;
                 if path.exists() && !force {
                     return Err(Error::Config(format!(
-                        "{} already exists; pass --force to overwrite it",
+                        "{} already exists. Pass --force to overwrite it.",
                         path.display()
                     )));
                 }
@@ -281,14 +282,16 @@ fn execute(command: Command) -> Result<()> {
     }
 }
 
-/// What `niitrous info` says about one file. Only the header is read.
+/// Builds the `niitrous info` summary for a single file by reading only its header.
 fn describe(path: &std::path::Path, with_header: bool) -> Result<Value> {
     let image = niitrous_io::load(path)?;
     let header = &image.header;
-    let proxy = image.proxy().expect("a loaded image is still in its file");
+    let proxy = image
+        .proxy()
+        .expect("newly loaded image should be backed by a file proxy");
     let codec = match proxy.source().codec() {
         niitrous_io::compress::Codec::None => "none".to_owned(),
-        // A gzip file with an index of its members is read in parallel and in parts.
+        // Indexed gzip files support random access and parallel decompression.
         other if proxy.source().is_seekable() => {
             format!("{} (indexed)", format!("{other:?}").to_lowercase())
         }
@@ -367,7 +370,8 @@ fn describe(path: &std::path::Path, with_header: bool) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
-/// A number as a person would write it: no trailing `.0`, no float noise.
+/// Formats a JSON value for human-readable display, trimming trailing zeros and
+/// floating-point noise.
 fn tidy(value: &Value) -> String {
     match value {
         Value::Number(n) if n.is_f64() => {
