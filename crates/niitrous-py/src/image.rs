@@ -8,10 +8,11 @@ use std::path::PathBuf;
 use niitrous_io::affine::Affine;
 use niitrous_io::header::nifti::{Version, XFORM_CODES, xform_code};
 use niitrous_io::header::{NiftiHeader, Value};
+use niitrous_io::proxy::Slicer;
 use niitrous_io::{ArrayProxy, DType, Extension, Header, Image, VoxelData};
-use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyEllipsis, PyList, PySlice, PyTuple};
 
 use crate::array::{array_to_voxels, dtype_of, numpy_dtype, voxels_to_array};
 use crate::errors::io_err;
@@ -379,6 +380,81 @@ fn read_proxy<'py>(
     }
 }
 
+/// A key of integers, slices and at most one ellipsis as one slicer per axis, so that
+/// only what it selects is read. `None` for any other kind of key.
+fn slicers(key: &Bound<'_, PyAny>, shape: &[usize]) -> PyResult<Option<Vec<Slicer>>> {
+    let items: Vec<Bound<'_, PyAny>> = match key.cast::<PyTuple>() {
+        Ok(tuple) => tuple.iter().collect(),
+        Err(_) => vec![key.clone()],
+    };
+    let is_ellipsis = |item: &Bound<'_, PyAny>| item.is_instance_of::<PyEllipsis>();
+    let given = items.iter().filter(|item| !is_ellipsis(item)).count();
+    if items.len() - given > 1 {
+        return Ok(None);
+    }
+    if given > shape.len() {
+        return Err(PyIndexError::new_err(format!(
+            "too many indices for array: array is {}-dimensional, but {given} were indexed",
+            shape.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(shape.len());
+    for item in &items {
+        if is_ellipsis(item) {
+            let skipped = shape.len() - given;
+            out.extend(
+                shape[out.len()..out.len() + skipped]
+                    .iter()
+                    .map(|&n| Slicer::full(n)),
+            );
+            continue;
+        }
+        let axis = out.len();
+        let len = shape[axis];
+        if let Ok(slice) = item.cast::<PySlice>() {
+            let Ok(indices) = slice.indices(len as isize) else {
+                return Ok(None);
+            };
+            out.push(if indices.slicelength == 0 {
+                Slicer::Range {
+                    start: 0,
+                    step: 1,
+                    count: 0,
+                }
+            } else {
+                Slicer::Range {
+                    start: indices.start as usize,
+                    step: indices.step,
+                    count: indices.slicelength,
+                }
+            });
+        } else if !item.is_instance_of::<PyBool>() && item.hasattr("__index__")? {
+            let Ok(index) = item
+                .call_method0("__index__")
+                .and_then(|i| i.extract::<isize>())
+            else {
+                return Ok(None);
+            };
+            let wrapped = if index < 0 {
+                index + len as isize
+            } else {
+                index
+            };
+            if wrapped < 0 || wrapped >= len as isize {
+                return Err(PyIndexError::new_err(format!(
+                    "index {index} is out of bounds for axis {axis} with size {len}"
+                )));
+            }
+            out.push(Slicer::Index(wrapped as usize));
+        } else {
+            return Ok(None);
+        }
+    }
+    let rest = out.len();
+    out.extend(shape[rest..].iter().map(|&n| Slicer::full(n)));
+    Ok(Some(out))
+}
+
 /// An array still in its file. `numpy.asarray(proxy)` reads it, applying the header's
 /// scaling; indexing reads it too.
 #[pyclass(name = "ArrayProxy", module = "niitrous", frozen)]
@@ -457,7 +533,19 @@ impl PyArrayProxy {
         py: Python<'py>,
         key: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        read_proxy(py, &self.inner, None, true)?.get_item(key)
+        let Some(slicers) = slicers(key, self.inner.shape())? else {
+            // Masks, index arrays, new axes: numpy's business, on the whole array.
+            return read_proxy(py, &self.inner, None, true)?.get_item(key);
+        };
+        let (data, shape) = py
+            .detach(|| self.inner.read_slice(&slicers))
+            .map_err(|e| io_err(py, e))?;
+        let array = voxels_to_array(py, data, &shape)?;
+        if shape.is_empty() {
+            // Every axis indexed: a scalar, as numpy gives.
+            return array.get_item(PyTuple::empty(py));
+        }
+        Ok(array)
     }
 
     fn __len__(&self) -> usize {
@@ -767,13 +855,24 @@ impl PyImage {
     ///
     /// An image still in its file is copied without rescaling; an array is written in
     /// its own element type.
-    #[pyo3(signature = (path, **options))]
+    ///
+    /// `dtype` stores the voxels as another element type. Values that do not fit it
+    /// (floats written as integers, integers written narrower) are scaled, and the
+    /// header gets the slope and intercept that undo it on reading.
+    #[pyo3(signature = (path, *, dtype=None, **options))]
     fn save(
         &self,
         py: Python<'_>,
         path: PathBuf,
+        dtype: Option<&Bound<'_, PyAny>>,
         options: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PathBuf> {
+        let dtype = match dtype {
+            Some(dtype) => Some(dtype_of(
+                &py.import("numpy")?.call_method1("dtype", (dtype,))?,
+            )?),
+            None => None,
+        };
         let resolved = py.import("niitrous.settings")?.call_method1(
             "resolve",
             (
@@ -783,7 +882,7 @@ impl PyImage {
         )?;
         let write_options = resolved.cast::<PySettings>()?.get().inner.write_options();
         let image = self.to_image(py)?;
-        py.detach(|| image.save(&path, &write_options))
+        py.detach(|| niitrous_io::formats::save_as(&image, &path, &write_options, dtype))
             .map_err(|e| io_err(py, e))?;
         Ok(path)
     }

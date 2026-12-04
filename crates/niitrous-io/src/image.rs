@@ -123,6 +123,12 @@ impl Image {
         crate::formats::save(self, path, options)
     }
 
+    /// [`Image::save`] with the voxels stored as `dtype`. See
+    /// [`crate::formats::save_as`].
+    pub fn save_as(&self, path: &Path, options: &WriteOptions, dtype: DType) -> Result<()> {
+        crate::formats::save_as(self, path, options, Some(dtype))
+    }
+
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }

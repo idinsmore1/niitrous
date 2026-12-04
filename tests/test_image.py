@@ -335,3 +335,93 @@ def test_bad_files(tmp_path):
         nt.load(short)
     with pytest.raises(nt.ImageFileError, match="extension"):
         nt.save(nt.Image(np.zeros((2, 2))), tmp_path / "x.png")
+
+
+SLICES = [
+    np.s_[...],
+    np.s_[3],
+    np.s_[-1],
+    np.s_[:, 2],
+    np.s_[..., 1],
+    np.s_[1:4, ::2],
+    np.s_[::-1],
+    np.s_[::-2, ::-1, 1],
+    np.s_[2:2],
+    np.s_[5:1:-2, ..., 0],
+    np.s_[np.int64(2), :, np.int32(1)],
+    np.s_[1, 2, 0],
+    np.s_[:, None],
+    np.s_[[0, 2]],
+]
+
+
+@pytest.mark.parametrize("name", ["functional.nii", "example4d.nii.gz", "standard.nii.gz"])
+def test_slices(name):
+    proxy = nt.load(DATA / name).dataobj
+    whole = np.asarray(nibabel.load(DATA / name).dataobj)
+    for index in SLICES:
+        ours = proxy[index]
+        assert np.array_equal(ours, whole[index]), index
+        assert np.shape(ours) == whole[index].shape and ours.dtype == whole.dtype, index
+    assert np.isscalar(proxy[(0,) * whole.ndim])
+    with pytest.raises(IndexError):
+        proxy[whole.shape[0]]
+    with pytest.raises(IndexError):
+        proxy[(0,) * (whole.ndim + 1)]
+
+
+@pytest.mark.parametrize("suffix", [".nii", ".nii.gz", ".nii.zst"])
+def test_slices_of_scaled_files(tmp_path, suffix):
+    data = values("int16", (9, 8, 7, 3))
+    reference = nibabel.Nifti1Image(data, np.eye(4))
+    reference.header.set_slope_inter(0.25, -3)
+    plain = tmp_path / "x.nii"
+    nibabel.save(reference, plain)
+    path = tmp_path / f"y{suffix}"
+    nt.load(plain).save(path)  # indexed gzip, zstd, or as it was
+    proxy = nt.load(path).dataobj
+    whole = data * 0.25 - 3
+    for index in SLICES:
+        assert np.array_equal(proxy[index], whole[index]), index
+
+
+@pytest.mark.parametrize("dtype", ["int16", "uint8", "int32", "uint16"])
+def test_save_as_another_dtype(tmp_path, dtype):
+    rng = np.random.default_rng(3)
+    data = rng.normal(40, 15, (6, 5, 4)).astype(np.float32)
+    path = tmp_path / "scaled.nii.gz"
+    nt.Image(data, np.eye(4)).save(path, dtype=dtype)
+    theirs = nibabel.load(path)
+    assert theirs.get_data_dtype() == np.dtype(dtype)
+    slope, inter = theirs.dataobj.slope, theirs.dataobj.inter
+    assert np.abs(theirs.get_fdata() - data).max() <= abs(slope) * 0.51
+
+    # nibabel's own choice of scaling, for comparison.
+    reference = nibabel.Nifti1Image(data, np.eye(4))
+    reference.set_data_dtype(dtype)
+    nibabel.save(reference, tmp_path / "ref.nii")
+    ref = nibabel.load(tmp_path / "ref.nii").dataobj
+    ref_slope, ref_inter = ref.slope, ref.inter
+    assert np.isclose(slope, ref_slope, rtol=1e-5) and np.isclose(inter, ref_inter, rtol=1e-5, atol=1e-5)
+
+    ours = nt.load(path)
+    assert ours.dtype == np.dtype(dtype) and ours.dataobj.slope == slope
+    assert np.array_equal(ours.get_fdata(), theirs.get_fdata())
+
+
+def test_save_dtype_without_scaling(tmp_path):
+    whole = np.arange(24, dtype=np.float64).reshape(2, 3, 4)
+    path = nt.save(nt.Image(whole, np.eye(4)), tmp_path / "w.nii", dtype=np.uint8)
+    theirs = nibabel.load(path)
+    assert theirs.get_data_dtype() == np.uint8 and (theirs.dataobj.slope, theirs.dataobj.inter) == (1, 0)
+    assert np.array_equal(np.asarray(theirs.dataobj), whole)
+
+    wide = np.array([[[0, 70000]]], dtype=np.int32)
+    theirs = nibabel.load(nt.save(nt.Image(wide, np.eye(4)), tmp_path / "f.nii", dtype="float32"))
+    assert theirs.get_data_dtype() == np.float32 and np.array_equal(np.asarray(theirs.dataobj), wide)
+
+    # A file on disk is rescaled only if its type changes.
+    again = nt.save(nt.load(path), tmp_path / "v.nii", dtype="int16")
+    assert np.array_equal(np.asarray(nibabel.load(again).dataobj), whole)
+    with pytest.raises(nt.UnsupportedError):
+        nt.Image(np.zeros((2, 2, 2), np.complex64), np.eye(4)).save(tmp_path / "c.nii", dtype="int16")

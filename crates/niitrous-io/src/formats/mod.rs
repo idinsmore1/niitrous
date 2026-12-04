@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::compress::{Source, WriteOptions};
+use crate::dtype::DType;
 use crate::error::{Error, Result};
 use crate::filename;
 use crate::header::NiftiHeader;
@@ -65,9 +66,20 @@ pub(crate) fn open(path: &Path) -> Result<Source> {
 /// header's scaling are copied as they are. An image in memory is written in its own
 /// element type, unscaled.
 pub fn save(image: &Image, path: &Path, options: &WriteOptions) -> Result<()> {
+    save_as(image, path, options, None)
+}
+
+/// [`save`], storing the voxels as `dtype`. Values that do not fit get a slope and
+/// intercept in the header, as nibabel gives them ([`crate::scaling::to_stored`]).
+pub fn save_as(
+    image: &Image,
+    path: &Path,
+    options: &WriteOptions,
+    dtype: Option<DType>,
+) -> Result<()> {
     let parts = filename::split(path);
     match (&image.header, parts.kind().as_str()) {
-        (Header::Nifti(_), ".nii" | ".hdr" | ".img") => nifti::write(image, &parts, options),
+        (Header::Nifti(_), ".nii" | ".hdr" | ".img") => nifti::write(image, &parts, options, dtype),
         (_, other) => Err(Error::format(format!(
             "{}: cannot tell an image format from the extension '{other}'",
             path.display()

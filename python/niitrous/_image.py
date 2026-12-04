@@ -11,6 +11,9 @@ from ._core import Image
 __all__ = ["save"]
 
 
-def save(image: Image, path: str | os.PathLike[str], **options: Any) -> Path:
-    """Write ``image`` to ``path`` and return the path. Same as ``image.save(path)``."""
-    return Path(image.save(os.fspath(path), **options))
+def save(image: Image, path: str | os.PathLike[str], *, dtype: Any = None, **options: Any) -> Path:
+    """Write ``image`` to ``path`` and return the path. Same as ``image.save(path)``.
+
+    ``dtype`` stores the voxels as another element type, scaled if they do not fit.
+    """
+    return Path(image.save(os.fspath(path), dtype=dtype, **options))

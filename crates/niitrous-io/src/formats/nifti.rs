@@ -7,13 +7,14 @@ use std::sync::Arc;
 
 use crate::affine::close;
 use crate::compress::{self, Compression, Source, WriteOptions};
-use crate::dtype::VoxelData;
+use crate::dtype::{DType, VoxelData};
 use crate::error::{Error, Result};
 use crate::extension::{self, Extension};
 use crate::filename::Parts;
 use crate::header::{Endian, NiftiHeader};
 use crate::image::{Data, Header, Image};
 use crate::proxy::ArrayProxy;
+use crate::scaling;
 
 /// Largest run of header extensions read from a `.hdr` file, which has no field
 /// saying where they end.
@@ -97,16 +98,31 @@ fn read_to_end(source: &Source, offset: u64) -> Result<Vec<u8>> {
 }
 
 /// The header as it will be written for `image`, with the voxel data to write.
-fn prepare(image: &Image, single_file: bool) -> Result<(NiftiHeader, VoxelData)> {
+fn prepare(
+    image: &Image,
+    single_file: bool,
+    dtype: Option<DType>,
+) -> Result<(NiftiHeader, VoxelData)> {
     let Header::Nifti(header) = &image.header;
     let mut header = header.clone();
-    let data = match image.data() {
+    let data = match (image.data(), dtype) {
         // Straight from the file: the stored values with the scaling that goes with
         // them. Nothing is recomputed, so nothing is lost.
-        Data::Lazy(proxy) => proxy.read_unscaled()?,
-        Data::Loaded(data) => {
+        (Data::Lazy(proxy), None) => proxy.read_unscaled()?,
+        (Data::Lazy(proxy), Some(dtype)) if dtype == proxy.dtype() => proxy.read_unscaled()?,
+        (Data::Lazy(proxy), Some(dtype)) => {
+            let stored = scaling::to_stored(&proxy.read()?, dtype)?;
+            header.set_slope_inter(stored.scaling);
+            stored.data
+        }
+        (Data::Loaded(data), None) => {
             header.set_slope_inter(None);
             data.clone()
+        }
+        (Data::Loaded(data), Some(dtype)) => {
+            let stored = scaling::to_stored(data, dtype)?;
+            header.set_slope_inter(stored.scaling);
+            stored.data
         }
     };
     header.endian = Endian::NATIVE;
@@ -128,9 +144,17 @@ fn options_for(path: &std::path::Path, options: &WriteOptions) -> WriteOptions {
 }
 
 /// Writes `image` to the file or pair of files that `parts` names.
-pub fn write(image: &Image, parts: &Parts, options: &WriteOptions) -> Result<()> {
+///
+/// `dtype` is the element type to store, with a scaling in the header if the values
+/// need one ([`scaling::to_stored`]); `None` keeps the image's own.
+pub fn write(
+    image: &Image,
+    parts: &Parts,
+    options: &WriteOptions,
+    dtype: Option<DType>,
+) -> Result<()> {
     let single_file = parts.kind() == ".nii";
-    let (mut header, data) = prepare(image, single_file)?;
+    let (mut header, data) = prepare(image, single_file, dtype)?;
     let extensions: &[Extension] = &image.extensions;
     let trailer = extension::to_bytes(extensions, header.endian)?;
     header.vox_offset = if single_file {
