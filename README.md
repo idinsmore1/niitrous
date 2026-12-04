@@ -128,6 +128,80 @@ niitrous convert study/t1/ sub-01_T1w.nii.gz
 niitrous config show
 ```
 
+## Benchmark
+
+Time to convert one series to a LAS `.nii.gz`, niitrous against dicom2nifti 2.6.2, best
+of 3 runs on an Apple M5 Pro (18 cores). The first row is a synthetic 300-slice volume;
+the rest are from dicom2nifti's test data, where series are small and fixed overhead
+counts for more.
+
+| Series | dicom2nifti ms | niitrous ms | Speed-up |
+|---|---:|---:|---:|
+| synthetic 300×512×512 | 1653.1 | 181.8 | 9.1× |
+| `siemens/dti/001` (mosaic) | 107.6 | 13.3 | 8.1× |
+| `hitachi/anatomical/001` | 11.7 | 1.5 | 8.0× |
+| `ge/dti/002` | 28.8 | 3.9 | 7.5× |
+| `philips/anatomical/002` | 245.2 | 37.0 | 6.6× |
+| `sirona_multiframe/anatomical/001` | 78.5 | 12.4 | 6.3× |
+| `philips/dti/002` | 76.3 | 13.4 | 5.7× |
+| `siemens/anatomical/001` | 20.1 | 6.1 | 3.3× |
+| `generic/compressed_j2k/001` | 30.7 | 12.1 | 2.5× |
+| `philips_enhanced/anatomical/001` | 32.5 | 15.6 | 2.1× |
+| `philips_enhanced/fmri/001` | 15.2 | 9.5 | 1.6× |
+
+Across all 47 convertible test series the speed-up is 1.6× to 8.1×; enhanced
+(multiframe) Philips files gain least.
+
+```bash
+uv run python bench/bench_vs_legacy.py --repeat 3 --synthetic 300
+```
+
+### Threads
+
+The same conversion with niitrous limited to a number of threads (the `threads`
+setting; the default uses every core). Threads split the work inside a series, and
+with several series each also takes a series.
+
+| | One series, 300×512×512 | | 16 series, 60×512×512 each | |
+|---|---:|---:|---:|---:|
+| | ms | vs dicom2nifti | ms | vs dicom2nifti |
+| dicom2nifti | 1652.5 | | 5301.9 | |
+| niitrous, 1 thread | 1513.3 | 1.1× | 4998.0 | 1.1× |
+| niitrous, 2 threads | 802.9 | 2.1× | 2634.7 | 2.0× |
+| niitrous, 4 threads | 446.3 | 3.7× | 1391.0 | 3.8× |
+| niitrous, 8 threads | 273.0 | 6.1× | 799.7 | 6.6× |
+| niitrous, 16 threads | 181.8 | 9.1× | 547.2 | 9.7× |
+
+On one thread niitrous is only just ahead, because it spends most of its time
+compressing at gzip level 6 where dicom2nifti uses level 1. From there it scales close
+to linearly: 16 threads are 8.3× and 9.1× faster than one.
+
+```bash
+uv run python bench/bench_vs_legacy.py --scaling --threads 1,2,4,8,16
+```
+
+### File size
+
+Size of the `.nii.gz` and time to convert, for two synthetic 300×512×512 int16 volumes
+(157.3 MB uncompressed) on all cores. "Phantom" is CT-like: noisy tissue in an ellipse
+surrounded by constant air. "Walk" is a random walk along each row, with no flat areas.
+
+| | Phantom MB | of raw | ms | Walk MB | of raw | ms |
+|---|---:|---:|---:|---:|---:|---:|
+| dicom2nifti (level 1) | 29.1 | 18.5% | 1082.9 | 59.7 | 37.9% | 1696.0 |
+| niitrous, level 1 | 42.1 | 26.8% | 65.1 | 94.8 | 60.3% | 80.4 |
+| niitrous, level 6 (default) | 28.0 | 17.8% | 93.1 | 51.5 | 32.7% | 173.6 |
+| niitrous, level 9 | 27.6 | 17.5% | 186.1 | 56.5 | 35.9% | 271.3 |
+
+At the default level niitrous files are 4% to 14% smaller than dicom2nifti's. Level 1 is
+not the same trade-off in the two tools: niitrous uses zlib-rs, whose level 1 is faster
+and compresses less than zlib's, so its level 1 files are about 50% larger. Level 9
+costs twice the time of level 6 for little or no gain.
+
+```bash
+uv run python bench/bench_vs_legacy.py --sizes
+```
+
 ## Development
 
 Needs a Rust toolchain and [uv](https://docs.astral.sh/uv/).
@@ -217,7 +291,8 @@ Known differences from dicom2nifti:
 - Output is RAS+ by default. dicom2nifti writes LAS; pass `orientation="LAS"` (or use
   `niitrous.compat`) for the same voxel order and affine.
 - Enhanced Philips anatomical series come out 3D, not 4D with a time axis of length one.
-- gzip output is written at level 6 (nibabel: 1), so files are smaller.
+- gzip output is written at level 6 (nibabel: 1), so files are a little smaller; see
+  [File size](#file-size).
 - GE 4D series in implicit VR get `.bval` / `.bvec` files only when a b-value is
   non-zero. dicom2nifti misreads the b-value there and writes them for every such
   series, fMRI included.

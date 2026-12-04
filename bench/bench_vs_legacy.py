@@ -2,6 +2,8 @@
 
     uv sync --group bench
     uv run python bench/bench_vs_legacy.py [--repeat 3] [--filter siemens] [--synthetic 300]
+    uv run python bench/bench_vs_legacy.py --scaling [--threads 1,2,4,8,16]
+    uv run python bench/bench_vs_legacy.py --sizes
 
 The test data is tiny (a few slices per series), so those timings are mostly fixed
 overhead. `--synthetic N` adds a generated CT-like series of N 512x512 slices, which is
@@ -11,6 +13,11 @@ Needs the reference checkout at legacy/dicom2nifti (for the data) and the `bench
 dependency group (for dicom2nifti itself). Both tools convert each series directory to a
 .nii.gz in a temporary directory, LAS-reoriented, which is what dicom2nifti does by
 default.
+
+`--scaling` times niitrous at several thread counts on two generated workloads: one
+large series (threads split the work inside it) and a study of many series (threads
+also take a series each). `--sizes` compares the size of the gzipped output, and the
+time to write it, at several gzip levels.
 """
 
 from __future__ import annotations
@@ -37,27 +44,42 @@ def cases(pattern: str | None) -> list[Path]:
     return found
 
 
-def write_synthetic(directory: Path, slices: int) -> None:
-    """A 512x512 axial series of `slices` slices with smooth-ish int16 content."""
+def write_synthetic(directory: Path, slices: int, content: str = "walk", series: int = 1) -> None:
+    """A 512x512 axial series of `slices` int16 slices.
+
+    `content` is "walk" (a random walk along each row: smooth, no flat areas) or
+    "phantom" (CT-like: noisy tissue in an ellipse, surrounded by constant air).
+    """
     import numpy as np
     import pydicom
     from pydicom.dataset import FileDataset, FileMetaDataset
     from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian
 
-    rng = np.random.default_rng(0)
-    base = np.cumsum(rng.integers(-3, 4, size=(512, 512)), axis=1).astype(np.int16)
+    rng = np.random.default_rng(series)
+    if content == "walk":
+        base = np.cumsum(rng.integers(-3, 4, size=(512, 512)), axis=1).astype(np.int16)
+    else:
+        y, x = np.mgrid[-256:256, -256:256]
+        body = (x / 200) ** 2 + (y / 150) ** 2 < 1
+    directory.mkdir(parents=True, exist_ok=True)
+    uid = f"1.2.826.0.1.3680043.8.498.9.{series}"
     for k in range(slices):
+        if content == "walk":
+            pixels = base + k
+        else:
+            tissue = 40 + rng.normal(0, 12, size=(512, 512))
+            pixels = np.where(body, tissue, -1000).astype(np.int16)
         meta = FileMetaDataset()
         meta.MediaStorageSOPClassUID = CTImageStorage
-        meta.MediaStorageSOPInstanceUID = f"1.2.826.0.1.3680043.8.498.9.{k + 1}"
+        meta.MediaStorageSOPInstanceUID = f"{uid}.{k + 1}"
         meta.TransferSyntaxUID = ExplicitVRLittleEndian
         ds = FileDataset(None, {}, file_meta=meta, preamble=b"\0" * 128)
         ds.SOPClassUID = CTImageStorage
         ds.SOPInstanceUID = meta.MediaStorageSOPInstanceUID
-        ds.SeriesInstanceUID = "1.2.826.0.1.3680043.8.498.9"
+        ds.SeriesInstanceUID = uid
         ds.Modality = "CT"
-        ds.SeriesNumber = 1
-        ds.SeriesDescription = "synthetic"
+        ds.SeriesNumber = series
+        ds.SeriesDescription = f"synthetic {content}"
         ds.InstanceNumber = k + 1
         ds.ImageType = ["ORIGINAL", "PRIMARY", "AXIAL"]
         ds.ImagePositionPatient = [-128.0, -128.0, float(k)]
@@ -70,7 +92,7 @@ def write_synthetic(directory: Path, slices: int) -> None:
         ds.BitsAllocated = ds.BitsStored = 16
         ds.HighBit = 15
         ds.PixelRepresentation = 1
-        ds.PixelData = (base + k).tobytes()
+        ds.PixelData = pixels.tobytes()
         pydicom.dcmwrite(directory / f"{k:04d}.dcm", ds, enforce_file_format=True)
 
 
@@ -91,11 +113,95 @@ def best_of(repeat: int, run: Callable[[Path], None]) -> float | None:
     return min(times)
 
 
+def scaling(threads: list[int], repeat: int) -> None:
+    """niitrous at each thread count, next to dicom2nifti, on two generated workloads."""
+    import dicom2nifti
+
+    with tempfile.TemporaryDirectory() as scratch:
+        single = Path(scratch) / "single"
+        write_synthetic(single, 300)
+        study = Path(scratch) / "study"
+        for n in range(1, 17):
+            write_synthetic(study / f"{n:02d}", 60, series=n)
+        workloads = [
+            (
+                "one series, 300x512x512",
+                single,
+                lambda out: dicom2nifti.dicom_series_to_nifti(str(single), str(out / "a.nii.gz")),
+            ),
+            (
+                "16 series, 60x512x512 each",
+                study,
+                lambda out: dicom2nifti.convert_directory(str(study), str(out)),
+            ),
+        ]
+        for name, source, legacy_run in workloads:
+            legacy = best_of(repeat, legacy_run)
+            print(f"\n{name}")
+            print(f"{'':<22} {'ms':>9} {'vs dicom2nifti':>15} {'vs 1 thread':>12}")
+            print(f"{'dicom2nifti':<22} {legacy * 1000:9.1f}")
+            one = None
+            for count in threads:
+                ours = best_of(
+                    repeat,
+                    lambda out: nt.convert(
+                        source, out, sidecar=False, orientation="LAS", threads=count
+                    ).raise_for_errors(),
+                )
+                one = one or ours
+                label = f"niitrous, {count} thread{'s' if count > 1 else ''}"
+                print(f"{label:<22} {ours * 1000:9.1f} {legacy / ours:14.1f}x {one / ours:11.1f}x")
+
+
+def sizes(repeat: int) -> None:
+    """Size of the gzipped output, and the time to convert, at several gzip levels."""
+    import dicom2nifti
+
+    with tempfile.TemporaryDirectory() as scratch:
+        for content in ("phantom", "walk"):
+            source = Path(scratch) / content
+            write_synthetic(source, 300, content=content)
+            rows = []
+
+            def measure(label: str, run: Callable[[Path], None], name: str) -> None:
+                seconds = best_of(repeat, run)
+                with tempfile.TemporaryDirectory() as tmp:
+                    run(Path(tmp))
+                    rows.append((label, (Path(tmp) / name).stat().st_size, seconds))
+
+            def ours(out: Path, **options) -> None:
+                nt.convert(source, out / "a.nii.gz", sidecar=False, orientation="LAS", **options)
+
+            nt.convert(source, Path(scratch) / f"{content}.nii", sidecar=False)
+            raw = (Path(scratch) / f"{content}.nii").stat().st_size
+            measure(
+                "dicom2nifti (level 1)",
+                lambda out: dicom2nifti.dicom_series_to_nifti(str(source), str(out / "a.nii.gz")),
+                "a.nii.gz",
+            )
+            for level in (1, 6, 9):
+                label = f"niitrous, level {level}" + (" (default)" if level == 6 else "")
+                measure(label, lambda out, level=level: ours(out, gzip_level=level), "a.nii.gz")
+
+            print(f"\n{content}, 300x512x512 int16: {raw / 1e6:.1f} MB uncompressed")
+            print(f"{'':<28} {'MB':>7} {'of raw':>7} {'ms':>9}")
+            for label, size, seconds in rows:
+                print(f"{label:<28} {size / 1e6:7.1f} {size / raw:6.1%} {seconds * 1000:9.1f}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--filter", help="only cases whose path contains this text")
     parser.add_argument("--synthetic", type=int, metavar="N", help="add a series of N slices")
+    parser.add_argument("--scaling", action="store_true", help="time niitrous by thread count")
+    parser.add_argument(
+        "--threads",
+        default="1,2,4,8,16",
+        type=lambda text: [int(n) for n in text.split(",")],
+        help="thread counts for --scaling (default: 1,2,4,8,16)",
+    )
+    parser.add_argument("--sizes", action="store_true", help="compare gzipped output sizes")
     args = parser.parse_args()
 
     if not DATA.is_dir():
@@ -107,6 +213,12 @@ def main() -> int:
         print("dicom2nifti is not installed; run `uv sync --group bench`", file=sys.stderr)
         return 1
     logging.disable(logging.CRITICAL)
+    if args.scaling or args.sizes:
+        if args.scaling:
+            scaling(args.threads, args.repeat)
+        if args.sizes:
+            sizes(args.repeat)
+        return 0
 
     def fmt(seconds: float | None) -> str:
         return f"{seconds * 1000:9.1f}" if seconds is not None else f"{'n/a':>9}"
