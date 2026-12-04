@@ -15,5 +15,5 @@ dist/
 # Reference implementation: its own git checkout of icometrix/dicom2nifti
 # (source + 142 MB of test data). Clone it here to run parity tests and benchmarks.
 legacy/
-
+language-review-report.md
 .DS_Store

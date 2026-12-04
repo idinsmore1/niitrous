@@ -102,6 +102,8 @@ class Volume:
     #: With ``integer_scaling``, :meth:`save` uses them to write fractional ``data`` as
     #: the stored integers with ``scl_slope`` / ``scl_inter``.
     rescale: tuple[float, float] | None = field(default=None, repr=False)
+    #: Header-only reference DICOM bytes, populated when ``reference_dicom=True``.
+    reference_dicom: bytes | None = field(default=None, repr=False)
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -158,6 +160,8 @@ class Volume:
         if resolved.sidecar and self.meta:
             with open(path.with_name(stem + ".json"), "w", encoding="utf-8") as f:
                 json.dump(self.meta, f, indent=2, ensure_ascii=False)
+        if self.reference_dicom is not None and options.get("reference_dicom", True):
+            path.with_name(stem + ".dcm").write_bytes(self.reference_dicom)
         if self.bvals is not None and self.bvecs is not None:
             _core.write_diffusion(
                 os.fspath(path.with_name(stem + ".bval")),
@@ -180,6 +184,7 @@ class Volume:
             meta=raw["meta"],
             tr_te=raw["tr_te"],
             rescale=raw["rescale"],
+            reference_dicom=raw["reference_dicom"],
         )
 
     def to_image(self) -> Image:
@@ -212,6 +217,7 @@ class SeriesResult:
     #: Path to the written NIfTI file, or ``None`` if conversion failed.
     path: Path | None = None
     sidecar_path: Path | None = None
+    reference_dicom_path: Path | None = None
     bval_path: Path | None = None
     bvec_path: Path | None = None
     #: Exception raised during conversion (a :class:`NiitrousError`), or ``None`` on success.
@@ -228,6 +234,7 @@ class SeriesResult:
             series=Series._from_core(raw["series"]),
             path=files.get("nifti"),
             sidecar_path=files.get("sidecar"),
+            reference_dicom_path=files.get("reference_dicom"),
             bval_path=files.get("bval"),
             bvec_path=files.get("bvec"),
             error=raw["error"],

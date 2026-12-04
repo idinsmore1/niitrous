@@ -71,6 +71,8 @@ pub struct Volume {
     /// integers with this as `scl_slope` / `scl_inter`.
     pub rescale: Option<(f64, f64)>,
     pub meta: Sidecar,
+    /// Header-only reference DICOM bytes, populated when `settings.reference_dicom` is `true`.
+    pub reference_dicom: Option<Vec<u8>>,
 }
 
 /// The files written for one series.
@@ -78,6 +80,7 @@ pub struct Volume {
 pub struct Outputs {
     pub nifti: PathBuf,
     pub sidecar: Option<PathBuf>,
+    pub reference_dicom: Option<PathBuf>,
     pub bval: Option<PathBuf>,
     pub bvec: Option<PathBuf>,
 }

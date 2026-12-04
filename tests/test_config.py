@@ -14,6 +14,7 @@ def test_defaults_match_dicom2nifti():
     assert not s.validate_instance_number and not s.resample and not s.read_force
     assert s.orientation == "RAS"
     assert s.sidecar and s.sidecar_per_instance and not s.sidecar_deidentify
+    assert not s.reference_dicom
     assert s.sidecar_exclude == []
     assert s.output_naming == "{series_number}_{series_description_normalized}"
 
