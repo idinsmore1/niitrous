@@ -23,12 +23,18 @@ volume.data, volume.affine, volume.meta     # numpy array, 4x4 affine, all DICOM
 volume.save("t1.nii.gz")                    # NIfTI plus t1.json sidecar
 volume.bvals, volume.bvecs                  # diffusion series only; else None
 
-report = nt.convert("study/", "out/", orientation="RAS", strict=False)
+report = nt.convert("study/", "out/", orientation="LAS", strict=False)
 for result in report.failed:
     print(result.series.uid, result.error)
+
+nt.convert("study/t1/", "sub-01_T1w.nii.gz")    # one series, to the name you give
 ```
 
 - `src` can be a directory, a file, or a list of either. Inputs are read in place.
+- `out` is a directory, where files are named by `output_naming`, or a `.nii` /
+  `.nii.gz` path when `src` holds one series. A file path is used as given: its
+  extension decides the compression, and the sidecar and `.bval` / `.bvec` files go
+  next to it under the same name.
 - Any setting can be passed to a call as a keyword argument, or applied to a block with
   `with nt.settings.override(...)`. There is no global state to toggle.
 - `convert` never hides failures: each series gets a result with `.ok`, `.path` and
@@ -61,7 +67,7 @@ then the file, then `settings.override(...)`, then arguments to the call.
 | `validate_instance_number` | `false` | require instance numbers to follow position |
 | `validate_multiframe_implicit` | `true` | reject implicit-VR enhanced DICOM |
 | `read_force` | `false` | read files that lack a DICOM preamble |
-| `orientation` | `"LAS"` | `"LAS"`, `"RAS"` or `"native"` (as acquired) |
+| `orientation` | `"RAS"` | `"RAS"` (RAS+), `"LAS"` (what dicom2nifti writes) or `"native"` (as acquired) |
 | `resample` | `false` | resample gantry-tilted or unevenly spaced 3D volumes to a regular grid (needs `validate_orthogonal` / `validate_slice_increment` off) |
 | `resample_padding` | `0` | fill value for resampled voxels outside the volume |
 | `resample_spline_order` | `0` | 0 nearest, 1 linear, 3 cubic |
@@ -90,7 +96,7 @@ did, except that periods are kept: `Body Ax 1.0` gives `body_ax_1.0` (dicom2nift
 
 ```json
 {
-  "niitrous": { "version": "0.1.0", "vendor": "siemens", "orientation": "LAS", "shape": [256, 256, 180], "n_files": 180, "source": "study/t1" },
+  "niitrous": { "version": "0.1.0", "vendor": "siemens", "orientation": "RAS", "shape": [256, 256, 180], "n_files": 180, "source": "study/t1" },
   "series_description_normalized": "body_ax_1.0",
   "dicom": { "SeriesDescription": "Body Ax 1.0", "(0019,100C)": 1000 },
   "dicom_per_instance": { "InstanceNumber": [1, 2, 3] }
@@ -114,7 +120,8 @@ niitrous scan study/
 ```
 
 ```bash
-niitrous convert study/ out/ --orientation RAS --set gzip_level=1
+niitrous convert study/ out/ --orientation LAS --set gzip_level=1
+niitrous convert study/t1/ sub-01_T1w.nii.gz
 ```
 
 ```bash
@@ -207,6 +214,8 @@ out is the acceptance test for porting that kind of series.
 
 Known differences from dicom2nifti:
 
+- Output is RAS+ by default. dicom2nifti writes LAS; pass `orientation="LAS"` (or use
+  `niitrous.compat`) for the same voxel order and affine.
 - Enhanced Philips anatomical series come out 3D, not 4D with a time axis of length one.
 - gzip output is written at level 6 (nibabel: 1), so files are smaller.
 - GE 4D series in implicit VR get `.bval` / `.bvec` files only when a b-value is
@@ -225,7 +234,8 @@ Kept the same as dicom2nifti, and worth knowing:
   gradient directions are written as stored.
 - Siemens gradient directions (`.bvec`) are computed along the acquired image axes with
   the phase axis reversed, and are not changed when the volume is reoriented. They suit
-  the default LAS output of an axial acquisition; check them for other orientations.
+  an axial acquisition written as LAS or RAS (FSL reads the same `.bvec` for both);
+  check them for other orientations.
 
 ## License
 

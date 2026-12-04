@@ -50,7 +50,7 @@ def test_read_native(series_dir):
 
 def test_read_reoriented(series_dir):
     # Native is already left-to-right in x; LAS needs y flipped, RAS x as well.
-    las = nt.read(series_dir)
+    las = nt.read(series_dir, orientation="LAS")
     assert np.array_equal(las.data, expected_native()[:, ::-1, :])
     assert np.allclose(las.affine, [
         [-0.5, 0, 0, -10],
@@ -58,7 +58,7 @@ def test_read_reoriented(series_dir):
         [0, 0, 2, 30],
         [0, 0, 0, 1],
     ])
-    ras = nt.read(series_dir, orientation="RAS")
+    ras = nt.read(series_dir)  # the default
     assert np.array_equal(ras.data, expected_native()[::-1, ::-1, :])
     assert np.allclose(np.diag(ras.affine), [0.5, 0.75, 2, 1])
     assert np.allclose(ras.affine[:3, 3], [-10 - 0.5 * (COLUMNS - 1), -20 - 0.75 * (ROWS - 1), 30])
@@ -113,13 +113,13 @@ def test_convert_writes_nifti_and_sidecar(series_dir, tmp_path):
     assert result.sidecar_path == tmp_path / "out" / "7_body_ax_1.0.json"
 
     image = nibabel.load(result.path)
-    assert np.array_equal(np.asanyarray(image.dataobj), expected_native()[:, ::-1, :])
+    assert np.array_equal(np.asanyarray(image.dataobj), expected_native()[::-1, ::-1, :])
     assert image.header["pixdim"][4] == 2.0  # TR, in seconds
     assert image.header["sform_code"] == 2
 
     sidecar = json.loads(result.sidecar_path.read_text())
     assert sidecar["series_description_normalized"] == "body_ax_1.0"
-    assert sidecar["niitrous"]["orientation"] == "LAS"
+    assert sidecar["niitrous"]["orientation"] == "RAS"
     assert sidecar["niitrous"]["shape"] == [COLUMNS, ROWS, SLICES]
     assert sidecar["niitrous"]["n_files"] == SLICES
     # Constant headers once, varying ones as a list in slice order.
@@ -231,10 +231,10 @@ def test_resampling_a_tilted_series(tmp_path):
 
     volume = nt.read(tmp_path / "d", validate_orthogonal=False, resample=True, resample_padding=9999)
     assert volume.data.dtype == np.uint16
-    # The grid is orthogonal again and still LAS.
+    # The grid is orthogonal again and still RAS.
     off_diagonal = volume.affine[:3, :3] - np.diag(np.diag(volume.affine[:3, :3]))
     assert np.allclose(off_diagonal, 0)
-    assert volume.affine[0, 0] < 0 and volume.affine[1, 1] > 0 and volume.affine[2, 2] > 0
+    assert volume.affine[0, 0] > 0 and volume.affine[1, 1] > 0 and volume.affine[2, 2] > 0
     # It is longer along y, to hold the slanted stack, with padding in the corners.
     assert volume.shape[0] == COLUMNS and volume.shape[1] > ROWS
     assert (volume.data == 9999).any()
@@ -254,10 +254,47 @@ def test_resampling_fills_a_missing_slice(tmp_path):
     # neighbours where the slice is missing, which for these pixels is the slice itself.
     volume = nt.read(tmp_path / "d", resample_spline_order=1, **options)
     assert volume.shape == (COLUMNS, ROWS, 6)
-    assert np.allclose(np.diag(volume.affine), [-0.5, 0.75, 2, 1])
-    assert np.array_equal(volume.data, pixels.transpose(2, 1, 0)[:, ::-1, :])
+    assert np.allclose(np.diag(volume.affine), [0.5, 0.75, 2, 1])
+    assert np.array_equal(volume.data, pixels.transpose(2, 1, 0)[::-1, ::-1, :])
 
     # Nearest neighbour repeats a neighbouring slice there instead.
     nearest = nt.read(tmp_path / "d", **options)
     assert np.array_equal(nearest.data[:, :, [0, 1, 2, 4, 5]], volume.data[:, :, [0, 1, 2, 4, 5]])
     assert not np.array_equal(nearest.data[:, :, 3], volume.data[:, :, 3])
+
+
+def test_convert_to_a_file_path(series_dir, tmp_path):
+    nibabel = pytest.importorskip("nibabel")
+    out = tmp_path / "new" / "dir" / "scan.nii.gz"
+    # The path is used as given, whatever the naming template says.
+    [result] = nt.convert(series_dir, out, naming="{series_uid}")
+    assert result.path == out and out.is_file()
+    assert result.sidecar_path == out.with_name("scan.json") and result.sidecar_path.is_file()
+    assert sorted(p.name for p in out.parent.iterdir()) == ["scan.json", "scan.nii.gz"]
+    assert nibabel.load(out).shape == (COLUMNS, ROWS, SLICES)
+
+
+def test_convert_file_path_extension_sets_compression(series_dir, tmp_path):
+    plain = tmp_path / "scan.nii"
+    [result] = nt.convert(series_dir, plain, sidecar=False)  # gzip is the default
+    assert result.path == plain
+    assert plain.read_bytes()[:4] == (348).to_bytes(4, "little")  # not gzipped
+
+    packed = tmp_path / "scan.nii.gz"
+    nt.convert(series_dir, packed, sidecar=False, compression="none")
+    assert packed.read_bytes()[:2] == b"\x1f\x8b"
+
+
+def test_convert_file_path_needs_one_series(tmp_path):
+    write_series(tmp_path / "in" / "a", uid="1.2.3.1")
+    write_series(tmp_path / "in" / "b", uid="1.2.3.2")
+    with pytest.raises(nt.UnsupportedError, match="holds 2 series"):
+        nt.convert(tmp_path / "in", tmp_path / "scan.nii.gz")
+    assert not (tmp_path / "scan.nii.gz").exists()
+
+
+def test_convert_to_a_directory_named_like_a_file(series_dir, tmp_path):
+    out = tmp_path / "odd.nii"
+    out.mkdir()
+    [result] = nt.convert(series_dir, out)
+    assert result.path == out / "7_body_ax_1.0.nii.gz"

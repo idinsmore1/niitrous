@@ -125,7 +125,9 @@ def main() -> int:
         )
         ours = best_of(
             args.repeat,
-            lambda out: nt.convert(dicom_dir, out, sidecar=False).raise_for_errors(),
+            lambda out: nt.convert(
+                dicom_dir, out, sidecar=False, orientation="LAS"
+            ).raise_for_errors(),
         )
         speedup = f"{legacy / ours:7.1f}x" if legacy and ours else f"{'':>8}"
         print(f"{name:<50} {fmt(legacy)} {fmt(ours):>11} {speedup}")

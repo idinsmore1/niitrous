@@ -2,7 +2,7 @@
 //!
 //! ```json
 //! {
-//!   "niitrous": { "version": "0.1.0", "vendor": "siemens", "orientation": "LAS", ... },
+//!   "niitrous": { "version": "0.1.0", "vendor": "siemens", "orientation": "RAS", ... },
 //!   "series_description_normalized": "body_ax_1.0",
 //!   "dicom": { "SeriesDescription": "Body Ax 1.0", "(0019,100C)": 1000, ... },
 //!   "dicom_per_instance": { "InstanceNumber": [1, 2, 3], ... }

@@ -89,6 +89,11 @@ def convert(
 ) -> Report:
     """Convert every series in ``src`` to NIfTI files in the directory ``out``.
 
+    ``out`` can also be the path of one ``.nii`` or ``.nii.gz`` file, when ``src`` holds
+    a single series. That name is used as given: it replaces ``naming``, its extension
+    decides the compression, and the sidecar and ``.bval`` / ``.bvec`` files go next to
+    it under the same name.
+
     Returns a :class:`Report` with one result per series. By default a series that
     fails is recorded there and the rest still convert; call
     ``report.raise_for_errors()`` or pass ``on_error="raise"`` to stop on failure.

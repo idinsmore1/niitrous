@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rayon::prelude::*;
 
 pub use config::Settings;
-use config::{OnError, Orientation};
+use config::{Compression, OnError, Orientation};
 use dicom::read::{self, Header};
 pub use error::{Error, Result, ValidationCode, ValidationError};
 pub use result::{DType, Outputs, Series, SeriesOutcome, Volume, VoxelData};
@@ -134,9 +134,9 @@ fn convert_series(series: &Series, settings: &Settings) -> Result<Volume> {
     let instances = read::read_instances(&series.files)?;
     let converted = vendor::convert(instances, settings)?;
 
-    // As in dicom2nifti, asking for resampling implies reorientation.
+    // As in dicom2nifti, asking for resampling implies reorientation (there to LAS).
     let target = match settings.orientation {
-        Orientation::Native if settings.resample => Orientation::Las,
+        Orientation::Native if settings.resample => Orientation::Ras,
         other => other,
     };
     let (data, shape, affine) =
@@ -306,32 +306,86 @@ fn output_stems(series: &[Series], template: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Converts every series under `sources` into `out_dir`, in parallel across series.
+/// Splits an output path that names a NIfTI file (`.nii` or `.nii.gz`) into its
+/// directory, stem and compression. None for anything else, which is a directory.
+fn file_target(out: &Path) -> Option<(PathBuf, String, Compression)> {
+    if out.is_dir() {
+        return None;
+    }
+    let name = out.file_name()?.to_str()?;
+    let lower = name.to_ascii_lowercase();
+    let (compression, extension) = if lower.ends_with(".nii.gz") {
+        (Compression::Gzip, ".nii.gz")
+    } else if lower.ends_with(".nii") {
+        (Compression::None, ".nii")
+    } else {
+        return None;
+    };
+    let stem = &name[..name.len() - extension.len()];
+    if stem.is_empty() {
+        return None;
+    }
+    let dir = out.parent().unwrap_or(Path::new("")).to_path_buf();
+    Some((dir, stem.to_owned(), compression))
+}
+
+/// Converts every series under `sources`, in parallel across series.
+///
+/// `out` is a directory, where files are named by `settings.output_naming`, or the path
+/// of one `.nii` / `.nii.gz` file. A file path needs `sources` to hold exactly one
+/// series; its extension decides the compression, and the sidecar and diffusion files
+/// go next to it under the same name.
 ///
 /// The outer `Result` is for failures that prevent starting at all. Per-series failures
 /// are reported in each [`SeriesOutcome`], unless `settings.on_error` is `raise`, in
 /// which case the first failure is returned.
-pub fn convert(
-    sources: &[PathBuf],
-    out_dir: &Path,
-    settings: &Settings,
-) -> Result<Vec<SeriesOutcome>> {
-    convert_with_progress(sources, out_dir, settings, &|_, _| {})
+pub fn convert(sources: &[PathBuf], out: &Path, settings: &Settings) -> Result<Vec<SeriesOutcome>> {
+    convert_with_progress(sources, out, settings, &|_, _| {})
 }
 
 /// [`convert`], calling `progress(done, total)` as each series finishes. The calls come
 /// from worker threads, in completion order.
 pub fn convert_with_progress(
     sources: &[PathBuf],
-    out_dir: &Path,
+    out: &Path,
     settings: &Settings,
     progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Result<Vec<SeriesOutcome>> {
     settings.validate()?;
+    let target = file_target(out);
+    let for_file;
+    let settings = match &target {
+        Some((_, _, compression)) => {
+            for_file = Settings {
+                compression: *compression,
+                ..settings.clone()
+            };
+            &for_file
+        }
+        None => settings,
+    };
     in_pool(settings.threads, || {
         let all = scan_series(sources, settings)?;
-        let stems = output_stems(&all, &settings.output_naming)?;
-        std::fs::create_dir_all(out_dir)?;
+        let (out_dir, stems) = match &target {
+            Some((dir, stem, _)) => {
+                if all.len() != 1 {
+                    return Err(Error::Unsupported {
+                        code: "UNSUPPORTED_DATA",
+                        message: format!(
+                            "the input holds {} series, which cannot all be written to {}; \
+                             give an output directory, or an input with one series",
+                            all.len(),
+                            out.display()
+                        ),
+                    });
+                }
+                (dir.as_path(), vec![stem.clone()])
+            }
+            None => (out, output_stems(&all, &settings.output_naming)?),
+        };
+        if !out_dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(out_dir)?;
+        }
         let done = AtomicUsize::new(0);
         let results: Vec<Result<Outputs>> = all
             .par_iter()

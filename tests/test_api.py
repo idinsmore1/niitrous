@@ -109,7 +109,7 @@ def test_cli(settings_file, capfd):
     assert main(["config", "init"]) == 1
     assert "already exists" in capfd.readouterr().err
     assert main(["config", "show"]) == 0
-    assert '"orientation": "LAS"' in capfd.readouterr().out
+    assert '"orientation": "RAS"' in capfd.readouterr().out
     assert main(["convert", "in"]) == 2
     assert main(["scan", "in", "--set", "nope=1"]) == 1
     assert "unknown setting `nope`" in capfd.readouterr().err

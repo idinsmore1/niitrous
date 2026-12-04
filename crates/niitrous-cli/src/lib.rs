@@ -35,7 +35,7 @@ enum Command {
         /// DICOM directories or files
         #[arg(required = true)]
         sources: Vec<PathBuf>,
-        /// Output directory
+        /// Output directory, or a .nii / .nii.gz file when the input is one series
         #[arg(required = true)]
         out: PathBuf,
         #[command(flatten)]
@@ -65,7 +65,7 @@ enum ConfigAction {
 /// Per-run overrides of the settings file.
 #[derive(Args)]
 struct SettingOptions {
-    /// Voxel orientation of the output: LAS, RAS or native
+    /// Voxel orientation of the output: RAS (default), LAS or native
     #[arg(long, value_name = "CODE")]
     orientation: Option<String>,
     /// Turn off all input validation checks

@@ -27,6 +27,8 @@ pub enum Orientation {
     /// `reorient=True`).
     #[serde(rename = "LAS")]
     Las,
+    /// Right-anterior-superior ("RAS+"): voxel axes run towards the patient's right,
+    /// front and head. The default, and what most neuroimaging tools assume.
     #[serde(rename = "RAS")]
     Ras,
     /// Keep the slice order and axes as acquired (dicom2nifti's `reorient=False`).
@@ -134,7 +136,7 @@ impl Default for Settings {
             validate_instance_number: false,
             validate_multiframe_implicit: true,
             read_force: false,
-            orientation: Orientation::Las,
+            orientation: Orientation::Ras,
             resample: false,
             resample_padding: 0.0,
             resample_spline_order: 0,
@@ -371,7 +373,7 @@ mod tests {
         assert!(s.validate_slicecount && s.validate_orientation && s.validate_orthogonal);
         assert!(s.validate_slice_increment && s.validate_multiframe_implicit);
         assert!(!s.validate_instance_number && !s.read_force && !s.resample);
-        assert_eq!(s.orientation, Orientation::Las);
+        assert_eq!(s.orientation, Orientation::Ras);
         assert_eq!(s.resample_spline_order, 0);
         s.validate().unwrap();
     }

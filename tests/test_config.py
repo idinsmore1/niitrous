@@ -12,7 +12,7 @@ def test_defaults_match_dicom2nifti():
     s = nt.Settings()
     assert s.strict and s.validate_slicecount and s.validate_orthogonal
     assert not s.validate_instance_number and not s.resample and not s.read_force
-    assert s.orientation == "LAS"
+    assert s.orientation == "RAS"
     assert s.sidecar and s.sidecar_per_instance and not s.sidecar_deidentify
     assert s.sidecar_exclude == []
     assert s.output_naming == "{series_number}_{series_description_normalized}"
@@ -37,12 +37,12 @@ def test_missing_file_gives_defaults(settings_file):
 
 def test_file_overrides_defaults(settings_file):
     settings_file.parent.mkdir(parents=True)
-    settings_file.write_text(json.dumps({"orientation": "RAS", "validate_orthogonal": False}))
+    settings_file.write_text(json.dumps({"orientation": "LAS", "validate_orthogonal": False}))
     s = nt.config.load()
-    assert s.orientation == "RAS"
+    assert s.orientation == "LAS"
     assert s.validate_orthogonal is False
     assert s.gzip_level == 6
-    assert repr(s) == "Settings(validate_orthogonal=False, orientation='RAS')"
+    assert repr(s) == "Settings(validate_orthogonal=False, orientation='LAS')"
 
 
 def test_precedence_file_then_override_then_call(settings_file):

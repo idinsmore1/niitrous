@@ -210,6 +210,7 @@ def test_resampling_like_dicom2nifti(name, padding, order, tmp_path):
     off = RESAMPLED[name]
     volume = nt.read(
         LEGACY_DATA / name,
+        orientation="LAS",
         resample=True,
         resample_spline_order=order,
         resample_padding=padding,
@@ -237,6 +238,7 @@ def test_resampling_ground_truth():
     name = "failing/sliceincrement/002"
     volume = nt.read(
         LEGACY_DATA / name,
+        orientation="LAS",
         resample=True,
         resample_spline_order=1,
         resample_padding=0,
@@ -253,3 +255,22 @@ def test_resampling_needs_the_checks_off():
     with pytest.raises(nt.ValidationError) as raised:
         nt.read(LEGACY_DATA / "failing/gantrytilting/001", resample=True)
     assert raised.value.code == "NON_CUBICAL_IMAGE/GANTRY_TILT"
+
+
+@pytest.mark.parametrize(("name", "dicom_dir", "truth"), CASES)
+def test_ras_is_nibabel_canonical(name, dicom_dir, truth):
+    """The default RAS output is what nibabel's ``as_closest_canonical`` gives, so
+    readers that reorient to RAS (nnU-Net's ``NibabelIOWithReorient``) change nothing."""
+    options = OPTIONS.get(name, {})
+    ras = nt.read(dicom_dir, **options)
+    assert nibabel.aff2axcodes(ras.affine) == ("R", "A", "S")
+
+    # Already canonical: nibabel leaves it alone.
+    image = nibabel.Nifti1Image(ras.data, ras.affine)
+    assert nibabel.as_closest_canonical(image) is image
+
+    # And it is the canonical form of the volume as acquired.
+    native = nt.read(dicom_dir, orientation="native", **options)
+    canonical = nibabel.as_closest_canonical(nibabel.Nifti1Image(native.data, native.affine))
+    assert np.array_equal(ras.data, np.asanyarray(canonical.dataobj))
+    assert np.allclose(ras.affine, canonical.affine, atol=1e-6)
