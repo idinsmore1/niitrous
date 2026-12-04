@@ -3,6 +3,7 @@ themselves are in test_convert.py and test_parity.py."""
 
 from __future__ import annotations
 
+import importlib.metadata
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +22,7 @@ def dicom_dir(tmp_path) -> Path:
 
 
 def test_version_and_codecs():
-    assert nit.__version__ == "0.1.0"
+    assert nit.__version__ == importlib.metadata.version("niitrous")
     assert nit.HAS_CODECS is True
 
 
