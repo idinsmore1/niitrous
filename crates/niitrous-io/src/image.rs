@@ -4,6 +4,7 @@
 //! tree: one struct, with the format in the [`Header`] it carries.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::affine::Affine;
 use crate::compress::WriteOptions;
@@ -15,6 +16,7 @@ use crate::header::nifti::Version;
 use crate::header::{AnalyzeHeader, Endian, MghHeader, NiftiHeader, Value};
 use crate::orient::{self, Ornt};
 use crate::proxy::ArrayProxy;
+use crate::resample::Interpolation;
 
 /// The header of an image, by format.
 // One header per image: boxing the larger ones would save nothing worth the hop.
@@ -297,8 +299,9 @@ impl Header {
 pub enum Data {
     /// Still in the file.
     Lazy(ArrayProxy),
-    /// In memory, as real (already scaled) values in Fortran order.
-    Loaded(VoxelData),
+    /// In memory, as real (already scaled) values in Fortran order. Shared, so an
+    /// image can be handed on without copying its voxels.
+    Loaded(Arc<VoxelData>),
 }
 
 /// An image.
@@ -329,9 +332,40 @@ impl Image {
             header: Header::Nifti(header),
             affine,
             shape: shape.to_vec(),
-            data: Data::Loaded(data),
+            data: Data::Loaded(Arc::new(data)),
             extensions: Vec::new(),
         })
+    }
+
+    /// [`Image::from_parts`] around voxels that are shared rather than copied.
+    pub fn from_shared(
+        header: Header,
+        affine: Affine,
+        data: Arc<VoxelData>,
+        shape: &[usize],
+        extensions: Vec<Extension>,
+    ) -> Result<Self> {
+        if data.len() != shape.iter().product::<usize>() {
+            return Err(Error::unsupported(format!(
+                "{} voxels do not fill shape {shape:?}",
+                data.len()
+            )));
+        }
+        Ok(Self {
+            header,
+            affine,
+            shape: shape.to_vec(),
+            data: Data::Loaded(data),
+            extensions,
+        })
+    }
+
+    /// The voxels in memory, shared; `None` while they are still in the file.
+    pub fn shared(&self) -> Option<Arc<VoxelData>> {
+        match &self.data {
+            Data::Lazy(_) => None,
+            Data::Loaded(data) => Some(Arc::clone(data)),
+        }
     }
 
     /// An image in memory with a header of the caller's choosing. The header's shape
@@ -426,7 +460,7 @@ impl Image {
             )));
         }
         self.shape = shape.to_vec();
-        self.data = Data::Loaded(data);
+        self.data = Data::Loaded(Arc::new(data));
         Ok(())
     }
 
@@ -435,8 +469,16 @@ impl Image {
     pub fn read(&self) -> Result<VoxelData> {
         match &self.data {
             Data::Lazy(proxy) => proxy.read(),
-            Data::Loaded(data) => Ok(data.clone()),
+            Data::Loaded(data) => Ok(VoxelData::clone(data)),
         }
+    }
+
+    /// [`Image::read`] without copying voxels that are already in memory.
+    fn voxels(&self) -> Result<std::borrow::Cow<'_, VoxelData>> {
+        Ok(match &self.data {
+            Data::Lazy(proxy) => std::borrow::Cow::Owned(proxy.read()?),
+            Data::Loaded(data) => std::borrow::Cow::Borrowed(&**data),
+        })
     }
 
     /// The voxel values as floating point (`get_fdata`): `float64`, or `float32` with
@@ -456,7 +498,7 @@ impl Image {
                     (true, false) => DType::C128,
                     (true, true) => DType::C64,
                 };
-                Ok(data.clone().cast(wanted))
+                Ok(VoxelData::clone(data).cast(wanted))
             }
         }
     }
@@ -464,7 +506,7 @@ impl Image {
     /// Reads a lazy image's data into memory, scaled; does nothing if it is there.
     pub fn load_data(&mut self) -> Result<()> {
         if let Data::Lazy(proxy) = &self.data {
-            self.data = Data::Loaded(proxy.read()?);
+            self.data = Data::Loaded(Arc::new(proxy.read()?));
         }
         Ok(())
     }
@@ -479,7 +521,8 @@ impl Image {
     /// read, moved, and given the affine that keeps every voxel where it was in the
     /// world. The result is in memory.
     pub fn reoriented(&self, ornt: &Ornt) -> Result<Self> {
-        let (data, shape) = orient::apply_orientation(&self.read()?, &self.shape, ornt)?;
+        let data = self.voxels()?;
+        let (data, shape) = orient::apply_orientation(&data, &self.shape, ornt)?;
         let affine = orient::reoriented_affine(&self.affine, ornt, &self.shape);
         let mut header = self.header.clone();
         if *ornt != orient::CANONICAL {
@@ -497,6 +540,52 @@ impl Image {
             &orient::axcodes_to_ornt(axcodes)?,
         )?;
         self.reoriented(&transform)
+    }
+
+    /// The image resampled to new voxel sizes, in mm along its first three axes, on
+    /// the same axes and with voxel 0 where it was. Volumes of a 4D image are
+    /// resampled one by one. With `labels` the values are treated as labels and never
+    /// blended. See [`crate::resample::resample_spacing`]. The result is in memory.
+    pub fn resample(
+        &self,
+        spacing: [f64; 3],
+        interpolation: Interpolation,
+        labels: bool,
+    ) -> Result<Self> {
+        if self.shape.len() < 3 {
+            return Err(Error::unsupported(
+                "only images with three or more dimensions can be resampled",
+            ));
+        }
+        let data = self.voxels()?;
+        // On the threads `set_threads` allows, like reading and writing.
+        let (data, spatial, affine) = crate::pool::install(0, || {
+            crate::resample::resample_spacing(
+                crate::resample::Image {
+                    data: &data,
+                    shape: [self.shape[0], self.shape[1], self.shape[2]],
+                    affine: &self.affine,
+                },
+                spacing,
+                interpolation,
+                labels,
+            )
+        })??;
+        let mut shape = self.shape.clone();
+        shape[..3].copy_from_slice(&spatial);
+        let mut header = self.header.clone();
+        header.set_shape(&shape)?;
+        header.set_affine(&affine);
+        // The axes are the ones the image had, so what its affines were said to be
+        // (scanner, aligned, ...) still holds.
+        let codes = self.header.as_nifti().map(|h| (h.sform_code, h.qform_code));
+        if let (Some(nifti), Some((sform, qform))) = (header.as_nifti_mut(), codes)
+            && (sform, qform) != (0, 0)
+        {
+            nifti.set_sform(&affine, sform);
+            nifti.set_qform(&affine, qform);
+        }
+        Self::from_parts(header, affine, data, &shape, self.extensions.clone())
     }
 
     /// The image with voxel axes as close to RAS as flips and reordering get them

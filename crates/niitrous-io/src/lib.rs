@@ -33,3 +33,4 @@ pub use header::{Endian, NiftiHeader};
 pub use image::{Data, Header, Image};
 pub use orient::Orientation;
 pub use proxy::ArrayProxy;
+pub use resample::Interpolation;

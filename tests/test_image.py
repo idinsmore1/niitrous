@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import niitrous as nt
+import niitrous as nit
 
 nibabel = pytest.importorskip("nibabel")
 
@@ -72,7 +72,7 @@ def test_reads_what_nibabel_reads(name):
     if not path.exists():
         pytest.skip(f"this nibabel has no {name}")
     expected = reference(path)
-    image = nt.load(path)
+    image = nit.load(path)
 
     assert not image.in_memory
     assert image.shape == expected.shape
@@ -119,7 +119,7 @@ def test_header_bytes(name):
     else:
         cls = nibabel.Nifti2Header if second else nibabel.Nifti1Header
     expected = cls(raw[: 540 if second else 348], check=False)
-    header = nt.Header.from_bytes(raw)
+    header = nit.Header.from_bytes(raw)
     assert_same_header(header, expected)
     # Unchanged, it writes the bytes it was read from.
     assert header.to_bytes() == expected.binaryblock
@@ -175,7 +175,7 @@ def test_reads_files_nibabel_writes(dtype, tmp_path):
                     del block
                     path.write_bytes(head)
             expected = cls.from_filename(path)
-            image = nt.load(path)
+            image = nit.load(path)
             assert image.header.endianness == order
             assert image.shape == shape and image.dtype == np.dtype(dtype)
             assert np.allclose(image.affine, affine)
@@ -191,12 +191,12 @@ def test_reads_files_nibabel_writes(dtype, tmp_path):
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_nibabel_reads_files_niitrous_writes(dtype, tmp_path):
     affine = np.array([[0, -2, 0, 10], [1.5, 0, 0, -20], [0, 0, 3, 30], [0, 0, 0, 1.0]])
-    names = ["a.nii", "a.nii.gz", "b.hdr", "c.img.gz"] + (["a.nii.zst"] if nt.HAS_ZSTD else [])
+    names = ["a.nii", "a.nii.gz", "b.hdr", "c.img.gz"] + (["a.nii.zst"] if nit.HAS_ZSTD else [])
     for shape, name in itertools.product([(5,), (3, 4, 5), (2, 3, 4, 5)], names):
         data = values(dtype, shape)
-        for image in (nt.Image(data, affine), nt.Image(data, affine, nt.Header(2))):
+        for image in (nit.Image(data, affine), nit.Image(data, affine, nit.Header(2))):
             path = tmp_path / name
-            assert nt.save(image, path) == path
+            assert nit.save(image, path) == path
             try:
                 loaded = nibabel.load(path)
             except Exception as error:
@@ -208,7 +208,7 @@ def test_nibabel_reads_files_niitrous_writes(dtype, tmp_path):
             assert np.array_equal(np.asarray(loaded.dataobj), data)
             assert np.allclose(loaded.affine, affine)
             assert np.allclose(loaded.header.get_zooms()[:3], [1.5, 2, 3][: len(shape)] + [1] * max(0, 3 - 3))
-            again = nt.load(path)
+            again = nit.load(path)
             assert np.array_equal(again.numpy(), data) and again.dtype == data.dtype
 
 
@@ -216,18 +216,18 @@ def test_color(tmp_path):
     rgb = np.dtype([("R", "u1"), ("G", "u1"), ("B", "u1")])
     data = np.zeros((2, 3, 4), dtype=rgb)
     data["R"], data["G"], data["B"] = 1, np.arange(4), 200
-    path = nt.save(nt.Image(data, np.eye(4)), tmp_path / "rgb.nii.gz")
+    path = nit.save(nit.Image(data, np.eye(4)), tmp_path / "rgb.nii.gz")
     loaded = nibabel.load(path)
     assert loaded.get_data_dtype() == rgb and np.array_equal(np.asarray(loaded.dataobj), data)
-    again = nt.load(path)
+    again = nit.load(path)
     assert again.dtype == rgb and np.array_equal(again.numpy(), data)
-    with pytest.raises(nt.UnsupportedError, match="color"):
+    with pytest.raises(nit.UnsupportedError, match="color"):
         again.get_fdata()
 
 
 def test_image_from_array(tmp_path):
     data = np.arange(24, dtype=np.int16).reshape(2, 3, 4)
-    image = nt.Image(data)
+    image = nit.Image(data)
     assert image.in_memory and image.shape == (2, 3, 4) and image.dtype == np.int16
     assert np.array_equal(image.affine, np.eye(4)) and image.zooms == (1.0, 1.0, 1.0)
     assert image.dataobj is image.numpy() and np.shares_memory(image.numpy(), data)
@@ -240,30 +240,30 @@ def test_image_from_array(tmp_path):
     image.header["descrip"] = "made by hand"
     image.header.set_units("mm", "sec")
     image.extensions = [(6, b"a comment")]
-    path = nt.save(image, tmp_path / "x.nii.gz")
+    path = nit.save(image, tmp_path / "x.nii.gz")
     loaded = nibabel.load(path)
     assert loaded.affine[0, 3] == 12.5
     assert loaded.header["descrip"].item() == b"made by hand"
     assert loaded.header.get_xyzt_units() == ("mm", "sec")
     assert [(e.get_code(), e.get_content()) for e in loaded.header.extensions] == [(6, b"a comment")]
 
-    again = nt.load(path)
+    again = nit.load(path)
     assert not again.in_memory and "on disk" in repr(again) and again.path == path
     assert again.extensions == [(6, b"a comment")]
     again.load_data()
     assert again.in_memory and np.array_equal(again.dataobj, data)
     again.dataobj = data.astype(np.float32) * 0.5
     again.affine = np.diag([2.0, 2.0, 2.0, 1.0])
-    reread = nibabel.load(nt.save(again, tmp_path / "y.nii"))
+    reread = nibabel.load(nit.save(again, tmp_path / "y.nii"))
     assert reread.get_data_dtype() == np.float32 and np.array_equal(reread.get_fdata(), data * 0.5)
     assert np.array_equal(reread.affine, np.diag([2.0, 2.0, 2.0, 1.0]))
     assert reread.header["descrip"].item() == b"made by hand"
 
     for bad in (np.zeros((2, 2), dtype=np.float16), np.zeros((2, 2), dtype=bool), np.array(["a"])):
         with pytest.raises(TypeError, match="cannot store"):
-            nt.Image(bad)
+            nit.Image(bad)
     with pytest.raises(ValueError, match="4x4"):
-        nt.Image(data, np.eye(3))
+        nit.Image(data, np.eye(3))
 
 
 def test_lazy_copy_keeps_stored_values(tmp_path):
@@ -277,19 +277,19 @@ def test_lazy_copy_keeps_stored_values(tmp_path):
     raw[112:120] = np.array([0.1, 3.0], dtype="<f4").tobytes()
     path.write_bytes(raw)
 
-    image = nt.load(path)
+    image = nit.load(path)
     assert image.header.slope_inter == pytest.approx((0.1, 3.0))
     assert image.numpy().dtype == np.float64
-    copy = nibabel.load(nt.save(image, tmp_path / "copy.nii.gz"))
+    copy = nibabel.load(nit.save(image, tmp_path / "copy.nii.gz"))
     assert np.array_equal(copy.dataobj.get_unscaled(), stored)
     assert (copy.dataobj.slope, copy.dataobj.inter) == pytest.approx((0.1, 3.0))
     assert np.array_equal(copy.get_fdata(), nibabel.load(path).get_fdata())
 
 
 def test_header_fields():
-    header = nt.Header()
-    assert header.format == "nifti1" and nt.Header(2).format == "nifti2"
-    assert header["sizeof_hdr"] == 348 and nt.Header(2)["sizeof_hdr"] == 540
+    header = nit.Header()
+    assert header.format == "nifti1" and nit.Header(2).format == "nifti2"
+    assert header["sizeof_hdr"] == 348 and nit.Header(2)["sizeof_hdr"] == 540
     assert set(header.keys()) == set(header.to_dict())
     header["pixdim"] = [1, 2, 3, 4, 1, 1, 1, 1]
     header["cal_max"] = np.float32(2.5)
@@ -305,40 +305,40 @@ def test_header_fields():
     reference.set_qform(affine, "scanner")
     for name in ("quatern_b", "quatern_c", "quatern_d", "qoffset_x", "pixdim"):
         assert np.allclose(header[name], reference[name], atol=1e-6), name
-    assert nt.Header().get_qform(coded=True) is None
+    assert nit.Header().get_qform(coded=True) is None
 
     with pytest.raises(KeyError):
         header["nope"]
     with pytest.raises(KeyError):
         header["nope"] = 1
-    with pytest.raises(nt.HeaderError, match="does not fit"):
+    with pytest.raises(nit.HeaderError, match="does not fit"):
         header["descrip"] = "x" * 81
-    with pytest.raises(nt.HeaderError, match="xform code"):
+    with pytest.raises(nit.HeaderError, match="xform code"):
         header.set_sform(affine, "nowhere")
     with pytest.raises(ValueError, match="not a header format"):
-        nt.Header(3)
+        nit.Header(3)
     with pytest.raises(AttributeError):
         header.descrip = "typo-proof"
 
 
 def test_bad_files(tmp_path):
     with pytest.raises(FileNotFoundError):
-        nt.load(tmp_path / "missing.nii")
+        nit.load(tmp_path / "missing.nii")
     empty = tmp_path / "empty.nii"
     empty.write_bytes(b"")
-    with pytest.raises(nt.ImageFileError, match="empty"):
-        nt.load(empty)
+    with pytest.raises(nit.ImageFileError, match="empty"):
+        nit.load(empty)
     junk = tmp_path / "junk.nii.gz"
     junk.write_bytes(b"not an image at all" * 100)
-    with pytest.raises(nt.ImageFileError, match="not a file format"):
-        nt.load(junk)
-    good = nt.save(nt.Image(np.zeros((4, 4, 4), dtype=np.int16)), tmp_path / "good.nii")
+    with pytest.raises(nit.ImageFileError, match="not a file format"):
+        nit.load(junk)
+    good = nit.save(nit.Image(np.zeros((4, 4, 4), dtype=np.int16)), tmp_path / "good.nii")
     short = tmp_path / "short.nii"
     short.write_bytes(good.read_bytes()[:-10])
-    with pytest.raises(nt.ImageFileError, match="needs 128"):
-        nt.load(short)
-    with pytest.raises(nt.ImageFileError, match="extension"):
-        nt.save(nt.Image(np.zeros((2, 2))), tmp_path / "x.png")
+    with pytest.raises(nit.ImageFileError, match="needs 128"):
+        nit.load(short)
+    with pytest.raises(nit.ImageFileError, match="extension"):
+        nit.save(nit.Image(np.zeros((2, 2))), tmp_path / "x.png")
 
 
 SLICES = [
@@ -361,7 +361,7 @@ SLICES = [
 
 @pytest.mark.parametrize("name", ["functional.nii", "example4d.nii.gz", "standard.nii.gz"])
 def test_slices(name):
-    proxy = nt.load(DATA / name).dataobj
+    proxy = nit.load(DATA / name).dataobj
     whole = np.asarray(nibabel.load(DATA / name).dataobj)
     for index in SLICES:
         ours = proxy[index]
@@ -382,8 +382,8 @@ def test_slices_of_scaled_files(tmp_path, suffix):
     plain = tmp_path / "x.nii"
     nibabel.save(reference, plain)
     path = tmp_path / f"y{suffix}"
-    nt.load(plain).save(path)  # indexed gzip, zstd, or as it was
-    proxy = nt.load(path).dataobj
+    nit.load(plain).save(path)  # indexed gzip, zstd, or as it was
+    proxy = nit.load(path).dataobj
     whole = data * 0.25 - 3
     for index in SLICES:
         assert np.array_equal(proxy[index], whole[index]), index
@@ -394,7 +394,7 @@ def test_save_as_another_dtype(tmp_path, dtype):
     rng = np.random.default_rng(3)
     data = rng.normal(40, 15, (6, 5, 4)).astype(np.float32)
     path = tmp_path / "scaled.nii.gz"
-    nt.Image(data, np.eye(4)).save(path, dtype=dtype)
+    nit.Image(data, np.eye(4)).save(path, dtype=dtype)
     theirs = nibabel.load(path)
     assert theirs.get_data_dtype() == np.dtype(dtype)
     slope, inter = theirs.dataobj.slope, theirs.dataobj.inter
@@ -408,44 +408,44 @@ def test_save_as_another_dtype(tmp_path, dtype):
     ref_slope, ref_inter = ref.slope, ref.inter
     assert np.isclose(slope, ref_slope, rtol=1e-5) and np.isclose(inter, ref_inter, rtol=1e-5, atol=1e-5)
 
-    ours = nt.load(path)
+    ours = nit.load(path)
     assert ours.dtype == np.dtype(dtype) and ours.dataobj.slope == slope
     assert np.array_equal(ours.get_fdata(), theirs.get_fdata())
 
 
 def test_save_dtype_without_scaling(tmp_path):
     whole = np.arange(24, dtype=np.float64).reshape(2, 3, 4)
-    path = nt.save(nt.Image(whole, np.eye(4)), tmp_path / "w.nii", dtype=np.uint8)
+    path = nit.save(nit.Image(whole, np.eye(4)), tmp_path / "w.nii", dtype=np.uint8)
     theirs = nibabel.load(path)
     assert theirs.get_data_dtype() == np.uint8 and (theirs.dataobj.slope, theirs.dataobj.inter) == (1, 0)
     assert np.array_equal(np.asarray(theirs.dataobj), whole)
 
     wide = np.array([[[0, 70000]]], dtype=np.int32)
-    theirs = nibabel.load(nt.save(nt.Image(wide, np.eye(4)), tmp_path / "f.nii", dtype="float32"))
+    theirs = nibabel.load(nit.save(nit.Image(wide, np.eye(4)), tmp_path / "f.nii", dtype="float32"))
     assert theirs.get_data_dtype() == np.float32 and np.array_equal(np.asarray(theirs.dataobj), wide)
 
     # A file on disk is rescaled only if its type changes.
-    again = nt.save(nt.load(path), tmp_path / "v.nii", dtype="int16")
+    again = nit.save(nit.load(path), tmp_path / "v.nii", dtype="int16")
     assert np.array_equal(np.asarray(nibabel.load(again).dataobj), whole)
-    with pytest.raises(nt.UnsupportedError):
-        nt.Image(np.zeros((2, 2, 2), np.complex64), np.eye(4)).save(tmp_path / "c.nii", dtype="int16")
+    with pytest.raises(nit.UnsupportedError):
+        nit.Image(np.zeros((2, 2, 2), np.complex64), np.eye(4)).save(tmp_path / "c.nii", dtype="int16")
 
 
 def test_thread_limits(tmp_path):
     data = np.arange(64 * 64 * 32, dtype=np.int16).reshape(64, 64, 32)
-    image = nt.Image(data, np.eye(4))
-    default = nt.get_threads()
+    image = nit.Image(data, np.eye(4))
+    default = nit.get_threads()
     assert default >= 1
     for threads in (1, 3):
         path = tmp_path / f"t{threads}.nii.gz"
         image.save(path, threads=threads)
-        loaded = nt.load(path)
+        loaded = nit.load(path)
         assert np.array_equal(loaded.numpy(threads=threads), data)
         assert np.array_equal(loaded.get_fdata(threads=threads), data)
     try:
-        nt.set_threads(2)
-        assert nt.get_threads() == 2
-        assert np.array_equal(nt.load(tmp_path / "t1.nii.gz").numpy(), data)
+        nit.set_threads(2)
+        assert nit.get_threads() == 2
+        assert np.array_equal(nit.load(tmp_path / "t1.nii.gz").numpy(), data)
     finally:
-        nt.set_threads(0)
-    assert nt.get_threads() == default
+        nit.set_threads(0)
+    assert nit.get_threads() == default

@@ -139,7 +139,7 @@ fn prepare(image: &Image, format: &str, dtype: Option<DType>) -> Result<(Header,
             let stored = scaling::to_stored(&proxy.read()?, dtype)?;
             (stored.data, Some(stored.scaling))
         }
-        (Data::Loaded(data), None) => (data.clone(), Some(None)),
+        (Data::Loaded(data), None) => (VoxelData::clone(data), Some(None)),
         (Data::Loaded(data), Some(dtype)) => {
             let stored = scaling::to_stored(data, dtype)?;
             (stored.data, Some(stored.scaling))

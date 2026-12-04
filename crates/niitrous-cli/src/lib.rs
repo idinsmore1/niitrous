@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use niitrous_core::config::{self, Settings};
 use niitrous_core::{Error, Result};
 use serde_json::{Map, Value};
@@ -57,6 +57,26 @@ enum Command {
         /// Print output as JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Resample an image to new voxel sizes, keeping its axes and origin
+    Resample {
+        /// Image to read
+        input: PathBuf,
+        /// Image to write; the file name chooses format and compression
+        output: PathBuf,
+        /// New voxel size in mm: one value, or one per axis as X,Y,Z
+        // One argument, so it can stand before or after the paths.
+        #[arg(long, required = true, value_delimiter = ',', value_name = "MM")]
+        spacing: Vec<f64>,
+        /// nearest, linear, or cubic (B-spline)
+        #[arg(long, default_value = "linear", value_name = "MODE")]
+        interpolation: niitrous_io::Interpolation,
+        /// Treat values as labels: never blend them (segmentations)
+        #[arg(long)]
+        label: bool,
+        /// Number of worker threads (0 = one per CPU core)
+        #[arg(short = 'j', long, value_name = "N")]
+        threads: Option<usize>,
     },
     /// Show or create the settings file
     Config {
@@ -176,6 +196,17 @@ where
             return e.exit_code().clamp(0, 255) as u8;
         }
     };
+    if let Command::Resample { spacing, .. } = &cli.command
+        && !matches!(spacing.len(), 1 | 3)
+    {
+        let _ = Cli::command()
+            .error(
+                clap::error::ErrorKind::WrongNumberOfValues,
+                "--spacing takes one value, or three as X,Y,Z",
+            )
+            .print();
+        return 2;
+    }
     match execute(cli.command) {
         Ok(()) => 0,
         Err(e) => {
@@ -261,6 +292,34 @@ fn execute(command: Command) -> Result<()> {
                     print!("{}", description_text(description));
                 }
             }
+            Ok(())
+        }
+        Command::Resample {
+            input,
+            output,
+            spacing,
+            interpolation,
+            label,
+            threads,
+        } => {
+            let spacing = match spacing[..] {
+                [one] => [one; 3],
+                [x, y, z] => [x, y, z],
+                _ => unreachable!("run_status refuses other counts"),
+            };
+            // Compression and threads as the settings file has them, like `convert`.
+            let mut options = load()?.write_options();
+            options.threads = threads.unwrap_or(options.threads);
+            niitrous_io::pool::install(options.threads, || {
+                let image = niitrous_io::load(&input)?;
+                // In the type the file stores, not the float64 its scaling reads as.
+                image.resample(spacing, interpolation, label)?.save_as(
+                    &output,
+                    &options,
+                    image.dtype(),
+                )
+            })??;
+            println!("{}", output.display());
             Ok(())
         }
         Command::Config { action } => match action {
@@ -469,7 +528,6 @@ fn description_text(description: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn info_describes_an_image_from_its_header() {
@@ -505,6 +563,70 @@ mod tests {
         assert!(describe(&dir.path().join("missing.nii"), false).is_err());
     }
     use serde_json::json;
+
+    #[test]
+    fn resample_writes_the_new_grid() {
+        use niitrous_io::{Image, VoxelData, WriteOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let (input, output) = (dir.path().join("in.nii"), dir.path().join("out.nii.gz"));
+        let mut affine = niitrous_io::affine::IDENTITY;
+        affine[2][2] = 3.0;
+        Image::new(VoxelData::U8(vec![4; 24]), &[2, 3, 4], affine)
+            .unwrap()
+            .save(&input, &WriteOptions::default())
+            .unwrap();
+        let args = ["niitrous", "resample", "--spacing", "1,1,1.5", "--label"];
+        let args = args
+            .iter()
+            .map(OsString::from)
+            .chain([input.into(), output.clone().into()]);
+        assert_eq!(run_status(args), 0);
+        let description = describe(&output, false).unwrap();
+        assert_eq!(description["shape"], json!([2, 3, 8]));
+        assert_eq!(description["zooms"], json!([1.0, 1.0, 1.5]));
+        assert_eq!(description["dtype"], "uint8");
+
+        // A scaled int16 file stays int16, and two or four spacings are a usage error.
+        let scaled = dir.path().join("scaled.nii");
+        // Halves do not fit int16 as they are, so they are stored with a scaling.
+        let halves = (0..24).map(|i| f64::from(i) / 2.0 - 1024.0).collect();
+        Image::new(VoxelData::F64(halves), &[2, 3, 4], affine)
+            .unwrap()
+            .save_as(&scaled, &WriteOptions::default(), niitrous_io::DType::I16)
+            .unwrap();
+        assert_eq!(
+            niitrous_io::load(&scaled)
+                .unwrap()
+                .read()
+                .unwrap()
+                .dtype()
+                .name(),
+            "float64"
+        );
+        let run = |spacing: &str| {
+            // Once with the option before the paths, once after: both must work.
+            let paths: [OsString; 2] = [scaled.clone().into(), output.clone().into()];
+            let options = ["--interpolation", "cubic", "--spacing", spacing].map(OsString::from);
+            let command = ["niitrous", "resample"].map(OsString::from);
+            let before = command.iter().chain(&options).chain(&paths).cloned();
+            let after = command.iter().chain(&paths).chain(&options).cloned();
+            (run_status(before), run_status(after))
+        };
+        assert_eq!(run("1.5"), (0, 0));
+        let description = describe(&output, false).unwrap();
+        assert_eq!(description["dtype"], "int16");
+        assert_eq!(description["shape"], json!([1, 2, 8]));
+        let values = niitrous_io::load(&output).unwrap().read().unwrap();
+        let VoxelData::F64(values) = values else {
+            panic!("not scaled")
+        };
+        assert!(
+            values.iter().all(|v| (-1024.1..=-1012.4).contains(v)),
+            "{values:?}"
+        );
+        assert_eq!(run("1,2"), (2, 2));
+        assert_eq!(run("1,1,1,1"), (2, 2));
+    }
 
     #[test]
     fn cli_definition_is_valid() {

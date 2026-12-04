@@ -32,10 +32,13 @@ dev = [
     "pytest>=8",
     "nibabel",
     "pydicom>=3",
+    # Reference for tests/test_resample.py; never a runtime dependency.
+    "SimpleITK>=2.3",
     "backports.zstd; python_version >= \"3.11\" and python_version < \"3.14\"",
 ]
-# Reference implementation, for bench/bench_vs_legacy.py: `uv sync --group bench`
-bench = ["dicom2nifti>=2.6", "nibabel"]
+# Reference implementations, for bench/bench_vs_legacy.py and bench/bench_resample.py:
+# `uv sync --group bench`
+bench = ["dicom2nifti>=2.6", "nibabel", "SimpleITK>=2.3"]
 
 [tool.maturin]
 manifest-path = "crates/niitrous-py/Cargo.toml"

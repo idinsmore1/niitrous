@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import niitrous as nt
+import niitrous as nit
 from niitrous import orient
 
 nibabel = pytest.importorskip("nibabel")
@@ -40,7 +40,7 @@ def test_io_orientation_and_axcodes():
         assert np.array_equal(orient.io_orientation(affine), nio.io_orientation(affine))
         assert orient.axcodes(affine) == nio.aff2axcodes(affine)
     assert orient.aff2axcodes(np.eye(4)) == ("R", "A", "S")
-    with pytest.raises(nt.UnsupportedError):
+    with pytest.raises(nit.UnsupportedError):
         orient.io_orientation(np.zeros((4, 4)))
 
 
@@ -56,11 +56,11 @@ def test_codes_and_transforms():
         assert np.array_equal(orient.ornt_transform(a, b), nio.ornt_transform(a, b))
         assert np.array_equal(orient.inv_ornt_aff(a, (3, 4, 5)), nio.inv_ornt_aff(a, (3, 4, 5)))
     for bad in ("RA", "RLS", "XYZ"):
-        with pytest.raises(nt.UnsupportedError):
+        with pytest.raises(nit.UnsupportedError):
             orient.axcodes2ornt(bad)
     with pytest.raises(ValueError, match=r"\(3, 2\) array"):
         orient.ornt2axcodes([[0, 1], [1, 1]])
-    with pytest.raises(nt.UnsupportedError):
+    with pytest.raises(nit.UnsupportedError):
         orient.ornt_transform([[0, 1], [0, 1], [1, 1]], nio.axcodes2ornt("RAS"))
 
 
@@ -74,7 +74,7 @@ def test_apply_orientation(dtype):
             ours = orient.apply_orientation(array, ornt)
             assert ours.dtype == array.dtype
             assert np.array_equal(ours, nio.apply_orientation(array, ornt)), codes
-    with pytest.raises(nt.UnsupportedError):
+    with pytest.raises(nit.UnsupportedError):
         orient.apply_orientation(np.zeros((2, 3)), nio.axcodes2ornt("RAS"))
 
 
@@ -83,7 +83,7 @@ def test_apply_orientation(dtype):
 )
 def test_reorient_images(tmp_path, name):
     expected = nibabel.load(DATA / name)
-    image = nt.load(DATA / name)
+    image = nit.load(DATA / name)
     assert image.axcodes == nibabel.aff2axcodes(expected.affine)
 
     canonical = image.as_closest_canonical()
@@ -112,54 +112,54 @@ def test_reorient_images(tmp_path, name):
     assert np.allclose(loaded.affine, theirs.affine, atol=1e-4)
     assert np.allclose(loaded.get_fdata(), theirs.get_fdata())
     assert np.allclose(loaded.header.get_zooms(), theirs.header.get_zooms(), atol=1e-5)
-    with pytest.raises(nt.UnsupportedError):
+    with pytest.raises(nit.UnsupportedError):
         image.reorient("RAX")
 
 
 def test_enforce_diag():
     affine = np.eye(4)
     affine[0, 1] = 0.1
-    image = nt.Image(np.zeros((2, 3, 4), np.int16), affine)
+    image = nit.Image(np.zeros((2, 3, 4), np.int16), affine)
     assert image.as_closest_canonical().shape == (2, 3, 4)
-    with pytest.raises(nt.UnsupportedError, match="diagonal"):
+    with pytest.raises(nit.UnsupportedError, match="diagonal"):
         image.as_closest_canonical(enforce_diag=True)
-    assert nt.Image(np.zeros((2, 3, 4)), np.eye(4)).as_closest_canonical(True).axcodes == ("R", "A", "S")
+    assert nit.Image(np.zeros((2, 3, 4)), np.eye(4)).as_closest_canonical(True).axcodes == ("R", "A", "S")
 
 
 def test_squeeze_concat_split():
     rng = np.random.default_rng(2)
     data = rng.integers(0, 100, (3, 4, 5, 1, 1)).astype(np.int16)
     affine = np.diag([2.0, 3.0, 4.0, 1.0])
-    squeezed = nt.squeeze(nt.Image(data, affine))
+    squeezed = nit.squeeze(nit.Image(data, affine))
     theirs = nibabel.squeeze_image(nibabel.Nifti1Image(data, affine))
     assert squeezed.shape == theirs.shape == (3, 4, 5)
     assert np.array_equal(squeezed.numpy(), np.asarray(theirs.dataobj))
-    assert nt.squeeze(nt.Image(data[..., 0, 0][:, :1, :1], affine)).shape == (3, 1, 1)
+    assert nit.squeeze(nit.Image(data[..., 0, 0][:, :1, :1], affine)).shape == (3, 1, 1)
 
     volumes = [rng.integers(0, 100, (3, 4, 5)).astype(np.int16) for _ in range(3)]
-    ours = nt.concat([nt.Image(v, affine) for v in volumes])
+    ours = nit.concat([nit.Image(v, affine) for v in volumes])
     theirs = nibabel.concat_images([nibabel.Nifti1Image(v, affine) for v in volumes])
     assert ours.shape == theirs.shape == (3, 4, 5, 3)
     assert np.array_equal(ours.numpy(), np.asarray(theirs.dataobj))
     assert np.array_equal(ours.affine, affine)
     for axis in (0, 1, 2, -1):
-        ours = nt.concat([nt.Image(v, affine) for v in volumes], axis=axis)
+        ours = nit.concat([nit.Image(v, affine) for v in volumes], axis=axis)
         theirs = nibabel.concat_images([nibabel.Nifti1Image(v, affine) for v in volumes], axis=axis)
         assert np.array_equal(ours.numpy(), np.asarray(theirs.dataobj)), axis
 
-    parts = nt.four_to_three(nt.concat([nt.Image(v, affine) for v in volumes]))
+    parts = nit.four_to_three(nit.concat([nit.Image(v, affine) for v in volumes]))
     assert len(parts) == 3 and all(p.shape == (3, 4, 5) for p in parts)
     assert all(np.array_equal(p.numpy(), v) for p, v in zip(parts, volumes, strict=True))
 
-    other = nt.Image(volumes[0], np.eye(4))
-    with pytest.raises(nt.UnsupportedError, match="affine"):
-        nt.concat([nt.Image(volumes[0], affine), other])
-    assert nt.concat([nt.Image(volumes[0], affine), other], check_affines=False).shape == (3, 4, 5, 2)
-    with pytest.raises(nt.UnsupportedError):
-        nt.four_to_three(other)
+    other = nit.Image(volumes[0], np.eye(4))
+    with pytest.raises(nit.UnsupportedError, match="affine"):
+        nit.concat([nit.Image(volumes[0], affine), other])
+    assert nit.concat([nit.Image(volumes[0], affine), other], check_affines=False).shape == (3, 4, 5, 2)
+    with pytest.raises(nit.UnsupportedError):
+        nit.four_to_three(other)
     with pytest.raises(ValueError, match="out of bounds"):
-        nt.concat([other, other], axis=3)
+        nit.concat([other, other], axis=3)
     # From files, lazily loaded.
-    lazy = nt.load(DATA / "example4d.nii.gz")
-    parts = nt.four_to_three(lazy)
-    assert np.array_equal(nt.concat(parts).numpy(), lazy.numpy())
+    lazy = nit.load(DATA / "example4d.nii.gz")
+    parts = nit.four_to_three(lazy)
+    assert np.array_equal(nit.concat(parts).numpy(), lazy.numpy())
