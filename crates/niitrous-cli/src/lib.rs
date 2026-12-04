@@ -11,7 +11,11 @@ use niitrous_core::{Error, Result};
 use serde_json::{Map, Value};
 
 #[derive(Parser)]
-#[command(name = "niitrous", version, about = "Fast DICOM to NIfTI conversion")]
+#[command(
+    name = "niitrous",
+    version,
+    about = "Fast DICOM to NIfTI conversion, and a look inside image files"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -40,6 +44,18 @@ enum Command {
         out: PathBuf,
         #[command(flatten)]
         options: SettingOptions,
+    },
+    /// Describe image files: NIfTI, Analyze, MGH. Reads headers only
+    Info {
+        /// Image files
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Print every header field too
+        #[arg(long)]
+        header: bool,
+        /// Print the description as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Show or create the settings file
     Config {
@@ -212,6 +228,34 @@ fn execute(command: Command) -> Result<()> {
             }
             Ok(())
         }
+        Command::Info {
+            files,
+            header,
+            json,
+        } => {
+            let described: Vec<Value> = files
+                .iter()
+                .map(|path| describe(path, header))
+                .collect::<Result<_>>()?;
+            if json {
+                let out = match described.as_slice() {
+                    [one] => one.clone(),
+                    _ => Value::Array(described),
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out).expect("a description serializes")
+                );
+            } else {
+                for (index, description) in described.iter().enumerate() {
+                    if index > 0 {
+                        println!();
+                    }
+                    print!("{}", description_text(description));
+                }
+            }
+            Ok(())
+        }
         Command::Config { action } => match action {
             ConfigAction::Path => {
                 println!("{}", config::config_path()?.display());
@@ -237,10 +281,219 @@ fn execute(command: Command) -> Result<()> {
     }
 }
 
+/// What `niitrous info` says about one file. Only the header is read.
+fn describe(path: &std::path::Path, with_header: bool) -> Result<Value> {
+    let image = niitrous_io::load(path)?;
+    let header = &image.header;
+    let proxy = image.proxy().expect("a loaded image is still in its file");
+    let codec = match proxy.source().codec() {
+        niitrous_io::compress::Codec::None => "none".to_owned(),
+        // A gzip file with an index of its members is read in parallel and in parts.
+        other if proxy.source().is_seekable() => {
+            format!("{} (indexed)", format!("{other:?}").to_lowercase())
+        }
+        other => format!("{other:?}").to_lowercase(),
+    };
+    let mut out = Map::new();
+    let mut put = |key: &str, value: Value| {
+        out.insert(key.to_owned(), value);
+    };
+    put("path", Value::from(path.display().to_string()));
+    put("format", Value::from(header.format()));
+    put("shape", Value::from(image.shape().to_vec()));
+    put("dtype", Value::from(image.dtype().name()));
+    put("zooms", Value::from(header.zooms()));
+    put(
+        "axcodes",
+        image.axcodes().map(Value::from).unwrap_or(Value::Null),
+    );
+    put(
+        "affine",
+        Value::from(
+            image
+                .affine
+                .iter()
+                .map(|row| row.to_vec())
+                .collect::<Vec<_>>(),
+        ),
+    );
+    put(
+        "scaling",
+        match proxy.is_scaled() {
+            true => Value::from(vec![proxy.slope(), proxy.inter()]),
+            false => Value::Null,
+        },
+    );
+    put("byte_order", Value::from(header.endian().symbol()));
+    put("compression", Value::from(codec));
+    put("data_offset", Value::from(proxy.offset()));
+    if let Some(nifti) = header.as_nifti() {
+        let (space, time) = nifti.units();
+        put("units", Value::from(vec![space, time]));
+        put("qform_code", Value::from(nifti.qform_code));
+        put("sform_code", Value::from(nifti.sform_code));
+        put(
+            "extensions",
+            Value::from(
+                image
+                    .extensions
+                    .iter()
+                    .map(|e| Value::from(vec![i64::from(e.code), e.content.len() as i64]))
+                    .collect::<Vec<_>>(),
+            ),
+        );
+    }
+    if let Some(niitrous_io::header::Value::Text(text)) = header.get("descrip") {
+        put("description", Value::from(text));
+    }
+    if with_header {
+        use niitrous_io::header::Value as Field;
+        let fields: Map<String, Value> = header
+            .fields()
+            .into_iter()
+            .filter_map(|name| {
+                let value = match header.get(name)? {
+                    Field::Int(x) => Value::from(x),
+                    Field::Float(x) => Value::from(x),
+                    Field::Text(x) => Value::from(x),
+                    Field::Ints(x) => Value::from(x),
+                    Field::Floats(x) => Value::from(x),
+                };
+                Some((name.to_owned(), value))
+            })
+            .collect();
+        put("header", Value::Object(fields));
+    }
+    Ok(Value::Object(out))
+}
+
+/// A number as a person would write it: no trailing `.0`, no float noise.
+fn tidy(value: &Value) -> String {
+    match value {
+        Value::Number(n) if n.is_f64() => {
+            let x = n.as_f64().unwrap_or_default();
+            let text = format!("{x:.6}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            if text.is_empty() || text == "-0" {
+                "0".to_owned()
+            } else {
+                text.to_owned()
+            }
+        }
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items.iter().map(tidy).collect::<Vec<_>>().join(", "),
+        Value::Null => "none".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn description_text(description: &Value) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let Value::Object(fields) = description else {
+        return out;
+    };
+    for (key, value) in fields {
+        match (key.as_str(), value) {
+            ("path", Value::String(path)) => {
+                let _ = writeln!(out, "{path}");
+            }
+            ("affine", Value::Array(rows)) => {
+                let _ = writeln!(out, "  affine");
+                for row in rows {
+                    let cells: Vec<String> = row
+                        .as_array()
+                        .map(|cells| cells.iter().map(|c| format!("{:>12}", tidy(c))).collect())
+                        .unwrap_or_default();
+                    let _ = writeln!(out, "    {}", cells.join(" "));
+                }
+            }
+            ("axcodes", Value::String(codes)) => {
+                let _ = writeln!(out, "  {:<12} {codes}", "orientation");
+            }
+            ("shape", Value::Array(sizes)) => {
+                let sizes: Vec<String> = sizes.iter().map(tidy).collect();
+                let _ = writeln!(out, "  {:<12} {}", "shape", sizes.join(" x "));
+            }
+            ("extensions", Value::Array(items)) => {
+                let text: Vec<String> = items
+                    .iter()
+                    .filter_map(Value::as_array)
+                    .map(|e| format!("code {} ({} bytes)", tidy(&e[0]), tidy(&e[1])))
+                    .collect();
+                if !text.is_empty() {
+                    let _ = writeln!(out, "  {:<12} {}", "extensions", text.join(", "));
+                }
+            }
+            ("header", Value::Object(header)) => {
+                let _ = writeln!(out, "  header");
+                for (name, value) in header {
+                    let _ = writeln!(out, "    {name:<16} {}", tidy(value));
+                }
+            }
+            ("scaling", Value::Array(scaling)) => {
+                let _ = writeln!(
+                    out,
+                    "  {:<12} value * {} + {}",
+                    "scaling",
+                    tidy(&scaling[0]),
+                    tidy(&scaling[1])
+                );
+            }
+            ("byte_order", Value::String(symbol)) => {
+                let order = if symbol == "<" {
+                    "little-endian"
+                } else {
+                    "big-endian"
+                };
+                let _ = writeln!(out, "  {:<12} {order}", "byte order");
+            }
+            (key, value) => {
+                let _ = writeln!(out, "  {:<12} {}", key.replace('_', " "), tidy(value));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn info_describes_an_image_from_its_header() {
+        use niitrous_io::{Image, VoxelData, WriteOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.nii.gz");
+        let affine = [
+            [-2.0, 0.0, 0.0, 90.0],
+            [0.0, 2.0, 0.0, -126.0],
+            [0.0, 0.0, 2.5, -72.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        Image::new(VoxelData::I16(vec![0; 24]), &[2, 3, 4], affine)
+            .unwrap()
+            .save(&path, &WriteOptions::default())
+            .unwrap();
+        let description = describe(&path, true).unwrap();
+        assert_eq!(description["format"], "nifti1");
+        assert_eq!(description["shape"], json!([2, 3, 4]));
+        assert_eq!(description["dtype"], "int16");
+        assert_eq!(description["axcodes"], "LAS");
+        assert_eq!(description["zooms"], json!([2.0, 2.0, 2.5]));
+        assert_eq!(description["compression"], "gzip (indexed)");
+        assert_eq!(description["scaling"], Value::Null);
+        assert_eq!(description["header"]["sizeof_hdr"], 348);
+        let text = description_text(&description);
+        assert!(text.contains("shape        2 x 3 x 4"), "{text}");
+        assert!(
+            text.contains("orientation  LAS") && text.contains("sizeof_hdr"),
+            "{text}"
+        );
+        assert!(text.contains("zooms        2, 2, 2.5"), "{text}");
+        assert!(describe(&dir.path().join("missing.nii"), false).is_err());
+    }
     use serde_json::json;
 
     #[test]

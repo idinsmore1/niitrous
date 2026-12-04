@@ -27,6 +27,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", niitrous_core::VERSION)?;
     m.add("HAS_CODECS", niitrous_core::HAS_CODECS)?;
     m.add("HAS_ZSTD", niitrous_io::compress::HAS_ZSTD)?;
+    m.add("HAS_LIBDEFLATE", niitrous_io::compress::HAS_LIBDEFLATE)?;
     m.add("DEFAULT_NAMING", naming::DEFAULT_TEMPLATE)?;
     m.add("NAMING_PLACEHOLDERS", naming::PLACEHOLDERS.to_vec())?;
     m.add(

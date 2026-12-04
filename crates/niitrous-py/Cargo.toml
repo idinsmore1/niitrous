@@ -17,6 +17,7 @@ doctest = false
 [features]
 codecs = ["niitrous-core/codecs", "niitrous-cli/codecs"]
 zstd = ["niitrous-core/zstd", "niitrous-cli/zstd", "niitrous-io/zstd"]
+libdeflate = ["niitrous-core/libdeflate", "niitrous-cli/libdeflate", "niitrous-io/libdeflate"]
 
 [dependencies]
 niitrous-cli.workspace = true

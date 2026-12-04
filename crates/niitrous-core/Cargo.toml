@@ -15,6 +15,8 @@ default = []
 codecs = ["dicom-pixeldata/openjpeg-sys", "dicom-pixeldata/charls"]
 # Zstandard output (`compression = "zstd"`); the codec is C, from bundled sources.
 zstd = ["niitrous-io/zstd"]
+# Faster reading of gzip files other tools wrote; libdeflate is C, from bundled sources.
+libdeflate = ["niitrous-io/libdeflate"]
 
 [dependencies]
 bytemuck.workspace = true

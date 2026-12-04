@@ -9,6 +9,7 @@ description = "Command-line interface for niitrous"
 [features]
 codecs = ["niitrous-core/codecs"]
 zstd = ["niitrous-core/zstd"]
+libdeflate = ["niitrous-core/libdeflate"]
 
 [lib]
 name = "niitrous_cli"
@@ -20,7 +21,11 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 niitrous-core.workspace = true
+niitrous-io.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

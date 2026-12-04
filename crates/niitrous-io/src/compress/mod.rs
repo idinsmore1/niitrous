@@ -18,6 +18,8 @@ use crate::fileio::{read_exact_at, read_exact_at_parallel};
 
 /// Whether this build can read and write Zstandard (the `zstd` feature).
 pub const HAS_ZSTD: bool = cfg!(feature = "zstd");
+/// Whether whole gzip files are inflated by libdeflate rather than as a stream.
+pub const HAS_LIBDEFLATE: bool = cfg!(feature = "libdeflate");
 
 /// How an image file is compressed when written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +269,9 @@ impl Source {
             Kind::Plain { file, .. } => read_exact_at_parallel(file, out, offset),
             Kind::Indexed { file, index } => index.read_at(file, offset, out),
             Kind::Stream(stream) => {
+                if self.read_whole(offset, out)? {
+                    return Ok(());
+                }
                 let mut guard = stream.lock().unwrap_or_else(|e| e.into_inner());
                 // Taken out while in use, so a failure leaves nothing half-read behind.
                 let mut stream = match guard.take() {
@@ -287,6 +292,58 @@ impl Source {
                 Ok(())
             }
         }
+    }
+
+    /// Serves a read that needs most of a gzip file by inflating the whole file in one
+    /// go, which libdeflate does about twice as fast as a stream decoder. `false` if
+    /// that does not apply, and the stream should be used: the read is small or early
+    /// in the file, the file is not a single gzip member of known size, or it is too
+    /// large to hold twice over.
+    #[cfg(feature = "libdeflate")]
+    fn read_whole(&self, offset: u64, out: &mut [u8]) -> io::Result<bool> {
+        use rayon::prelude::*;
+
+        /// More than this, compressed or not, and the stream's small footprint wins.
+        const LIMIT: u64 = 2 << 30;
+        if self.codec != Codec::Gzip {
+            return Ok(false);
+        }
+        let file = File::open(&self.path)?;
+        let len = file.metadata()?.len();
+        if !(18..=LIMIT).contains(&len) {
+            return Ok(false);
+        }
+        // The last eight bytes of a gzip member: the CRC and length of its content.
+        let mut trailer = [0u8; 8];
+        read_exact_at(&file, &mut trailer, len - 8)?;
+        let size = u64::from(u32::from_le_bytes(
+            trailer[4..].try_into().expect("four bytes"),
+        ));
+        let end = offset + out.len() as u64;
+        // Worth it only if the stream would have to inflate most of the file anyway.
+        if size > LIMIT || end > size || end * 2 < size {
+            return Ok(false);
+        }
+        let mut compressed = vec![0u8; len as usize];
+        read_exact_at_parallel(&file, &mut compressed, 0)?;
+        let mut whole = vec![0u8; size as usize];
+        let inflated = libdeflater::Decompressor::new().gzip_decompress(&compressed, &mut whole);
+        // A file of several members stops short here, or by rare chance does not and
+        // has another member's trailer at its end: then it is the stream's to read.
+        let crc = u32::from_le_bytes(trailer[..4].try_into().expect("four bytes"));
+        if inflated.ok() != Some(whole.len()) || libdeflater::crc32(&whole) != crc {
+            return Ok(false);
+        }
+        let from = &whole[offset as usize..end as usize];
+        out.par_chunks_mut(1 << 22)
+            .zip(from.par_chunks(1 << 22))
+            .for_each(|(out, from)| out.copy_from_slice(from));
+        Ok(true)
+    }
+
+    #[cfg(not(feature = "libdeflate"))]
+    fn read_whole(&self, _offset: u64, _out: &mut [u8]) -> io::Result<bool> {
+        Ok(false)
     }
 
     /// Like [`Source::read_at`], but stops early at the end of the data; returns the
@@ -439,5 +496,56 @@ mod tests {
         ] {
             assert_eq!(Compression::from_path(Path::new(name)), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn foreign_gzip_reads_the_same_whole_or_streamed() {
+        use flate2::Compression as Level;
+        use flate2::write::GzEncoder;
+        let dir = tempfile::tempdir().unwrap();
+        let data = sample(3_000_000);
+        let member = |bytes: &[u8]| {
+            let mut encoder = GzEncoder::new(Vec::new(), Level::new(4));
+            encoder.write_all(bytes).unwrap();
+            encoder.finish().unwrap()
+        };
+        // One member, as most tools write; then the same bytes as two members.
+        let single = dir.path().join("single.gz");
+        std::fs::write(&single, member(&data)).unwrap();
+        let double = dir.path().join("double.gz");
+        let mut joined = member(&data[..1_000_000]);
+        joined.extend(member(&data[1_000_000..]));
+        std::fs::write(&double, joined).unwrap();
+        // Two members with the same content: the second trailer matches the first.
+        let twin = dir.path().join("twin.gz");
+        let mut joined = member(&data[..1_500_000]);
+        joined.extend(member(&data[..1_500_000]));
+        std::fs::write(&twin, joined).unwrap();
+
+        for path in [&single, &double] {
+            let source = Source::open(path).unwrap();
+            assert!(!source.is_seekable());
+            // Most of the file, a little near the start, the end, and all of it.
+            for (offset, len) in [
+                (100, 2_900_000),
+                (10, 500),
+                (2_999_000, 1000),
+                (0, 3_000_000),
+            ] {
+                let mut out = vec![0u8; len];
+                source.read_at(offset as u64, &mut out).unwrap();
+                assert_eq!(out, data[offset..offset + len], "{path:?} {offset} {len}");
+            }
+            let mut out = vec![0u8; 10];
+            assert!(source.read_at(2_999_995, &mut out).is_err());
+        }
+        let source = Source::open(&twin).unwrap();
+        let mut out = vec![0u8; 3_000_000];
+        source.read_at(0, &mut out).unwrap();
+        assert_eq!(out[..1_500_000], data[..1_500_000]);
+        assert_eq!(out[1_500_000..], data[..1_500_000]);
+        let mut out = vec![0u8; 1_400_000];
+        source.read_at(50_000, &mut out).unwrap();
+        assert_eq!(out, data[50_000..1_450_000]);
     }
 }

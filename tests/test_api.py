@@ -100,6 +100,38 @@ def test_volume_to_nibabel():
     assert np.array_equal(image.affine, np.eye(4))
 
 
+def test_volume_to_image(tmp_path):
+    import niitrous as nt
+
+    data = np.arange(24, dtype=np.int16).reshape(2, 3, 4)
+    affine = np.diag([-2.0, 2.0, 3.0, 1.0])
+    image = Volume(data=data, affine=affine).to_image()
+    assert isinstance(image, nt.Image) and image.axcodes == ("L", "A", "S")
+    assert np.array_equal(image.dataobj, data) and np.array_equal(image.affine, affine)
+    back = nt.load(image.reorient("RAS").save(tmp_path / "v.mgz", dtype="int16"))
+    assert back.header.format == "mgh" and np.array_equal(back.numpy(), data[::-1])
+
+
+def test_cli_info(tmp_path, capfd):
+    import json
+
+    import niitrous as nt
+    from niitrous.cli import main
+
+    path = nt.Image(np.zeros((2, 3, 4), np.float32), np.diag([2.0, 2.0, 2.5, 1.0])).save(
+        tmp_path / "x.nii.gz", dtype="int16"
+    )
+    assert main(["info", str(path)]) == 0
+    out = capfd.readouterr().out
+    assert "shape        2 x 3 x 4" in out and "orientation  RAS" in out and "nifti1" in out
+    assert main(["info", str(path), "--json", "--header"]) == 0
+    described = json.loads(capfd.readouterr().out)
+    assert described["dtype"] == "int16" and described["zooms"] == [2.0, 2.0, 2.5]
+    assert described["header"]["datatype"] == 4 and described["compression"] == "gzip (indexed)"
+    assert main(["info", str(tmp_path / "missing.nii")]) == 1
+    assert "error" in capfd.readouterr().err
+
+
 def test_cli(settings_file, capfd):
     from niitrous.cli import main
 

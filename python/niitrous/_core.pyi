@@ -6,6 +6,7 @@ from typing import Any, Literal, final
 __version__: str
 HAS_CODECS: bool
 HAS_ZSTD: bool
+HAS_LIBDEFLATE: bool
 DEFAULT_NAMING: str
 NAMING_PLACEHOLDERS: list[str]
 IDENTIFYING_KEYWORDS: list[str]

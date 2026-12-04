@@ -1,7 +1,8 @@
 # niitrous
 
-Fast DICOM to NIfTI conversion: a Rust rewrite of
-[dicom2nifti](https://github.com/icometrix/dicom2nifti) with a Python API.
+Fast DICOM to NIfTI conversion, and fast reading and writing of the images: a Rust
+rewrite of [dicom2nifti](https://github.com/icometrix/dicom2nifti) and of the
+volumetric core of [nibabel](https://github.com/nipy/nibabel), with a Python API.
 
 > **Status: every dicom2nifti conversion path is ported.** Anatomical,
 > fMRI and DTI series from Siemens, GE, Philips and Hitachi, classic and enhanced
@@ -9,6 +10,11 @@ Fast DICOM to NIfTI conversion: a Rust rewrite of
 > data, with `.bval` / `.bvec` for diffusion. Gantry-tilted and unevenly spaced
 > series can be resampled to a regular grid (`resample=true`). See
 > [Porting checklist](#porting-checklist).
+>
+> **Images: a first pass at nibabel's volumetric core.** NIfTI-1 and NIfTI-2,
+> Analyze / SPM99 / SPM2 and MGH / MGZ are read and written, lazily and in slices,
+> with orientations and the common image functions, checked against nibabel on its own
+> test files. See [Images](#images).
 
 ## Python API
 
@@ -44,6 +50,57 @@ nt.convert("study/t1/", "sub-01_T1w.nii.gz")    # one series, to the name you gi
   `progress(done, total)` calls instead.
 - `niitrous.compat` has `dicom_series_to_nifti` and `convert_directory` with
   dicom2nifti's signatures, for migrating scripts by changing one import.
+
+## Images
+
+```python
+import niitrous as nt
+
+img = nt.load("scan.nii.gz")                # header now; voxels when asked for
+img.shape, img.dtype, img.affine, img.zooms, img.axcodes
+img.header["descrip"], img.header.zooms, img.header.get_qform()
+
+img.dataobj[..., 0]                         # reads only that volume, scaled
+img.numpy()                                 # whole array: stored type, or float64 if scaled
+img.numpy(scaled=False)                     # stored values
+img.get_fdata(dtype="float32")              # floats, converted in one pass
+
+ras = img.reorient("RAS")                   # or img.as_closest_canonical()
+ras.save("ras.nii.gz")
+nt.Image(array, affine).save("new.nii.gz", dtype="int16")   # scaled to fit, as nibabel does
+img.save("copy.mgz")                        # the name picks the format
+```
+
+| Extension | Format | Notes |
+|---|---|---|
+| `.nii` | NIfTI-1, NIfTI-2 | header extensions kept as raw bytes; either byte order |
+| `.hdr` + `.img` | NIfTI pair, Analyze 7.5, SPM99, SPM2 | Analyze files read as SPM2, as in nibabel; SPM affines in `.mat` files |
+| `.mgh`, `.mgz` | FreeSurfer MGH | footer (TR, flip angle, TE, TI, FOV) kept |
+
+Any of them may be followed by `.gz`, `.zst` or, for reading, `.bz2`. What a file is
+gets told from its content, not its name.
+
+- **Lazy.** `load` reads the header. `img.dataobj` is an `ArrayProxy`; indexing it
+  with integers, slices and `...` reads just the bytes that needs, from uncompressed
+  files and from the gzip files niitrous writes. Other compressed files are inflated
+  up to the last byte needed.
+- **No forced float64.** Unscaled data comes back in its stored type. Scaling, byte
+  swapping and conversion to float happen in one parallel pass over the file's bytes.
+- **Saving.** A loaded file is copied as it is stored, scaling included. An array is
+  written in its own type; `dtype=` picks another, with slope and intercept worked out
+  as nibabel does (whole-number floats that fit are stored exactly, unscaled). A header
+  of another format is converted: `nt.load("a.nii").save("a.mgz")`.
+- **Headers.** `nt.Header("nifti1" | "nifti2" | "analyze" | "spm99" | "spm2" | "mgh")`;
+  fields by their standard names, `header.to_bytes()`, `header.convert(format)`.
+  Unknown bytes survive a round trip.
+- **Orientation.** `niitrous.orient` has nibabel's `io_orientation`, `aff2axcodes`,
+  `axcodes2ornt`, `ornt_transform`, `apply_orientation` and `inv_ornt_aff`.
+- **Functions.** `nt.squeeze`, `nt.concat`, `nt.four_to_three`.
+- A converted DICOM series becomes an image with `volume.to_image()`.
+
+The API is niitrous's own, not a drop-in for nibabel, though names match where that
+costs nothing. From Rust, the same is in the `niitrous-io` crate: `Image::load`,
+`ArrayProxy::read_slice`, `orient`, `funcs`.
 
 ## Settings
 
@@ -127,6 +184,10 @@ niitrous convert study/t1/ sub-01_T1w.nii.gz
 ```
 
 ```bash
+niitrous info scan.nii.gz --header
+```
+
+```bash
 niitrous config show
 ```
 
@@ -156,13 +217,13 @@ Layout:
 
 | Path | What |
 |---|---|
-| `crates/niitrous-io` | image layer: voxel types, affines, compression, NIfTI files, reorientation, resampling; no DICOM. Pure Rust except the optional `zstd` feature |
+| `crates/niitrous-io` | image layer: voxel types, affines, compression, headers, NIfTI / Analyze / MGH files, lazy arrays, orientations, resampling; no DICOM. Pure Rust except the optional `zstd` and `libdeflate` features |
 | `crates/niitrous-core` | the DICOM conversion engine; pure Rust, built on `niitrous-io` |
 | `crates/niitrous-cli` | the `niitrous` command (library + binary) |
 | `crates/niitrous-py` | PyO3 extension module `niitrous._core` |
 | `python/niitrous` | the Python package: public API, result and exception classes |
-| `tests` | pytest suite, including parity tests against dicom2nifti's ground truth |
-| `bench` | timing against dicom2nifti |
+| `tests` | pytest suite, including parity tests against dicom2nifti's ground truth and against nibabel |
+| `bench` | timing against dicom2nifti and nibabel |
 | `legacy/dicom2nifti` | reference implementation and test data; not tracked in git |
 
 Parity tests and benchmarks need the reference checkout:
@@ -186,8 +247,29 @@ On an 18-core Mac, the test series (a few slices each) convert 2 to 7 times fast
 with dicom2nifti, and a 300-slice 512x512 series about 9 times faster (0.17 s against
 1.65 s). Most of the remaining time is gzip, which runs on all cores.
 
+```bash
+uv run python bench/bench_io.py
+```
+
+Reading and writing a 256x256x160x4 `int16` image (80 MiB), same machine, files in the
+page cache, niitrous against nibabel 5:
+
+| File | Whole array | As float32 | One slice | Save |
+|---|---|---|---|---|
+| `.nii` | 1.7 ms (nibabel maps the file: 0.6 ms) | 4.4 ms, 3x | 0.1 ms, 4x | 95 ms, 1x |
+| `.nii.gz` from other tools | 48 ms, 1.1x | 52 ms, 1.2x | 47 ms, 1.4x | 177 ms, 2.5x |
+| `.nii.gz` from niitrous | 6.7 ms, 8x | 9.2 ms, 7x | 1.8 ms, 39x | 174 ms, 2.5x |
+| `.nii.zst` | 57 ms, 1.1x | 60 ms, 1.2x | 53 ms, 1.1x | 119 ms, 2.3x |
+
+A gzip file is one stream unless its writer says otherwise, and one stream is inflated
+on one core; that is the second row, where libdeflate buys a little. niitrous writes
+gzip as independent, indexed members (still a plain `.gz` to everything else), which
+is the third row: inflated on all cores, and only the members a slice touches.
+
 The `codecs` cargo feature adds JPEG 2000 (OpenJPEG) and JPEG-LS (CharLS) decoding;
-both are C/C++ libraries built from source, so it needs a C++ compiler. Python wheels are built with it; for the Rust crates pass `--features codecs`.
+both are C/C++ libraries built from source, so it needs a C++ compiler. `zstd` adds Zstandard and `libdeflate` faster reading of
+gzip files from other tools; both are C, built from source. Python wheels are built
+with all three; for the Rust crates pass `--features codecs,zstd,libdeflate`.
 
 ## Porting checklist
 
@@ -242,6 +324,54 @@ Kept the same as dicom2nifti, and worth knowing:
   the phase axis reversed, and are not changed when the volume is reoriented. They suit
   an axial acquisition written as LAS or RAS (FSL reads the same `.bvec` for both);
   check them for other orientations.
+
+### nibabel
+
+Each `niitrous-io` module's doc comment lists the nibabel functions it replaces. Tests
+compare against the installed nibabel on its bundled test files, and by writing files
+with each and reading them with the other.
+
+| nibabel | niitrous-io | Status |
+|---|---|---|
+| `affines.py`, `quaternions.py` (subset) | `affine.rs` | done |
+| data type codes, `casting.py` (subset) | `dtype.rs`, `header/mod.rs` | done; no float16, float128 or bit types |
+| `openers.py`, `_compression.py` | `compress/` | done: gzip, indexed gzip, zstd, bz2 (read) |
+| `filename_parser.py` | `filename.rs` | done |
+| `volumeutils.apply_read_scaling`, `array_from_file` | `scaling.rs`, `proxy.rs` | done |
+| `arraywriters.py`, `array_to_file` | `scaling.rs` | done (slope and intercept; float32 scaling factors) |
+| `arrayproxy.py`, `fileslice.py` | `proxy.rs` | done for integers, slices and ellipsis; other indices read the whole array |
+| `nifti1.py`, `nifti2.py` headers | `header/nifti.rs` | done; `dim_info`, intent and slice-timing helpers are fields only |
+| NIfTI extensions | `extension.rs` | raw bytes, round-tripped; no DICOM or JSON decoding |
+| `nifti1.py`, `nifti2.py` images, pairs | `formats/nifti.rs` | done |
+| `analyze.py`, `spm99analyze.py`, `spm2analyze.py` | `header/analyze.rs`, `formats/analyze.rs` | done; `.mat` files in MATLAB v4 only (what nibabel writes), v5 ignored |
+| `freesurfer/mghformat.py` | `header/mgh.rs`, `formats/mgh.rs` | done; tags after the footer are not kept |
+| `loadsave.py`, `imageclasses.py` | `formats/mod.rs` | done; format told from content |
+| `spatialimages.py`, `dataobj_images.py` | `image.rs` | done as one `Image` type |
+| `orientations.py` | `orient.rs` | done for 4x4 affines |
+| `funcs.py` | `funcs.rs`, `image.rs` | done |
+| `processing.py` | `resample.rs` | B-spline `affine_transform` only |
+| `batteryrunners.py`, `wrapstruct.py` | | not ported: headers are fixed on load, without reports |
+
+Future compatibility goals, not started: GIFTI, CIFTI-2 (its NIfTI-2 files load, with
+the XML as an extension's raw bytes), FreeSurfer surfaces, annotations and morphometry,
+streamlines (TRK, TCK), MINC 1 and 2, PAR/REC, AFNI BRIK/HEAD, ECAT, and nibabel's
+`nicom`.
+
+Known differences from nibabel:
+
+- One `Image` class and one `Header` class for every format; the format is a property.
+- `img.numpy()` and `np.asarray(img.dataobj)` agree with nibabel; there is no array
+  cache, so each call reads the file. Keep the array, or call `img.load_data()`.
+- A loaded image's header keeps `vox_offset`, `scl_slope` and `scl_inter` as the file
+  has them. nibabel clears them.
+- An image loaded and saved without changes keeps its stored values and scaling
+  exactly. nibabel rescales.
+- `save(dtype=...)` stores whole-number floats that fit the integer type exactly;
+  nibabel always scales floats to the full integer range.
+- Uncompressed files are read, not memory-mapped (the crates forbid `unsafe`).
+- SPM `.mat` files in MATLAB v5 format are not read; the affine then comes from the
+  header's voxel sizes and origin.
+- `Image.reorient` does not update NIfTI `dim_info` (frequency, phase and slice axes).
 
 ## License
 

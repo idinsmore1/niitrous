@@ -11,6 +11,8 @@ default = []
 # Zstandard (`.nii.zst`) reading and writing. The codec is C, compiled from bundled
 # sources; everything else in this crate is pure Rust.
 zstd = ["dep:zstd"]
+# Faster whole-file gzip decoding (libdeflate, C, from bundled sources).
+libdeflate = ["dep:libdeflater"]
 
 [dependencies]
 bzip2.workspace = true
@@ -20,6 +22,7 @@ flate2.workspace = true
 rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+libdeflater = { workspace = true, optional = true }
 zstd = { workspace = true, optional = true }
 
 [dev-dependencies]

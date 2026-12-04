@@ -16,6 +16,8 @@ from .exceptions import NiitrousError
 if TYPE_CHECKING:
     import nibabel
 
+    from ._core import Image
+
 __all__ = ["Series", "Volume", "SeriesResult", "Report"]
 
 _NIFTI_DTYPES = {
@@ -172,6 +174,16 @@ class Volume:
             meta=raw["meta"],
             tr_te=raw["tr_te"],
         )
+
+    def to_image(self) -> Image:
+        """This volume as a :class:`niitrous.Image`, with a new NIfTI-1 header.
+
+        The image shares the volume's array. Use it for what images do and volumes do
+        not: ``reorient``, ``save(dtype=...)``, other file formats.
+        """
+        from ._core import Image
+
+        return Image(self.data, self.affine)
 
     def to_nibabel(self) -> nibabel.Nifti1Image:
         """This volume as a nibabel image. Needs nibabel: ``pip install niitrous[nibabel]``."""
