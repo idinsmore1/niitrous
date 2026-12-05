@@ -10,7 +10,7 @@ use niitrous_io::affine::Affine;
 use niitrous_io::header::nifti::{XFORM_CODES, xform_code};
 use niitrous_io::header::{NiftiHeader, Value};
 use niitrous_io::proxy::Slicer;
-use niitrous_io::{ArrayProxy, DType, Extension, Header, Image, VoxelData};
+use niitrous_io::{ArrayProxy, DType, Data, Extension, Header, Image, VoxelData};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
@@ -916,7 +916,9 @@ impl PyImage {
     ///
     /// `dtype` stores the voxels as another element type. Values that do not fit it
     /// (floats written as integers, integers written narrower) are scaled, and the
-    /// header gets the slope and intercept that undo it on reading.
+    /// header gets the slope and intercept that undo it on reading. `dtype="auto"`
+    /// picks the smallest integer type that holds every (scaled) value exactly, and
+    /// keeps the stored type when none is smaller.
     #[pyo3(signature = (path, *, dtype=None, **options))]
     fn save(
         &self,
@@ -925,11 +927,12 @@ impl PyImage {
         dtype: Option<&Bound<'_, PyAny>>,
         options: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PathBuf> {
+        let auto = dtype.is_some_and(|d| d.extract::<String>().is_ok_and(|s| s == "auto"));
         let dtype = match dtype {
-            Some(dtype) => Some(dtype_of(
+            Some(dtype) if !auto => Some(dtype_of(
                 &py.import("numpy")?.call_method1("dtype", (dtype,))?,
             )?),
-            None => None,
+            _ => None,
         };
         let resolved = py.import("niitrous.settings")?.call_method1(
             "resolve",
@@ -939,9 +942,12 @@ impl PyImage {
             ),
         )?;
         let write_options = resolved.cast::<PySettings>()?.get().inner.write_options();
-        let image = self.to_image(py)?;
-        py.detach(|| niitrous_io::formats::save_as(&image, &path, &write_options, dtype))
-            .map_err(|e| io_err(py, e))?;
+        let mut image = self.to_image(py)?;
+        py.detach(|| {
+            let dtype = if auto { narrowest(&mut image)? } else { dtype };
+            niitrous_io::formats::save_as(&image, &path, &write_options, dtype)
+        })
+        .map_err(|e| io_err(py, e))?;
         Ok(path)
     }
 
@@ -1050,4 +1056,25 @@ pub(crate) fn load(py: Python<'_>, path: PathBuf) -> PyResult<PyImage> {
         .detach(|| Image::load(&path))
         .map_err(|e| io_err(py, e))?;
     PyImage::from_image(py, image, Some(path))
+}
+
+/// The smallest integer type holding every value of `image` exactly, when it is smaller
+/// than the stored type (`save(dtype="auto")`). A lazy image that narrows keeps the
+/// values read here, so the file is read once; one that does not stays lazy and is
+/// copied from its file unchanged.
+fn narrowest(image: &mut Image) -> niitrous_io::Result<Option<DType>> {
+    let stored = image.dtype().size();
+    let smaller = |data: &VoxelData| {
+        niitrous_core::dicom::pixels::narrowest(data).filter(|d| d.size() < stored)
+    };
+    let data = match image.data() {
+        Data::Loaded(data) => return Ok(smaller(data)),
+        Data::Lazy(proxy) => proxy.read()?,
+    };
+    let found = smaller(&data);
+    if found.is_some() {
+        let shape = image.shape().to_vec();
+        image.set_data(data, &shape)?;
+    }
+    Ok(found)
 }

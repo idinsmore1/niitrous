@@ -271,6 +271,16 @@ fn smallest_integer(minimum: i64, maximum: i64) -> Option<DType> {
 /// fraction, NaN or infinity, complex and colour data, and data that no smaller type
 /// holds come back unchanged.
 pub fn narrow(data: VoxelData) -> VoxelData {
+    match narrowest(&data) {
+        Some(dtype) if dtype.size() < data.dtype().size() => data.cast(dtype),
+        _ => data,
+    }
+}
+
+/// The smallest integer type that holds every value of `data` exactly, or None when
+/// some value is not a whole number (or NaN or infinite), the data is complex or
+/// colour, or no integer type up to 32 bits holds the range.
+pub fn narrowest(data: &VoxelData) -> Option<DType> {
     // The range as whole numbers, or None when some value is not one.
     fn whole_range(values: impl ParallelIterator<Item = f64>) -> Option<(i64, i64)> {
         let (low, high, whole) = values
@@ -303,7 +313,7 @@ pub fn narrow(data: VoxelData) -> VoxelData {
             (clamp(low), clamp(high))
         })
     }
-    let range = match &data {
+    let range = match data {
         VoxelData::I8(v) => int_range(v),
         VoxelData::U8(v) => int_range(v),
         VoxelData::I16(v) => int_range(v),
@@ -316,10 +326,7 @@ pub fn narrow(data: VoxelData) -> VoxelData {
         VoxelData::F64(v) => whole_range(v.par_iter().copied()),
         _ => None,
     };
-    match range.and_then(|(low, high)| smallest_integer(low, high)) {
-        Some(dtype) if dtype.size() < data.dtype().size() => data.cast(dtype),
-        _ => data,
-    }
+    range.and_then(|(low, high)| smallest_integer(low, high))
 }
 
 /// The RescaleSlope and RescaleIntercept shared by every slice and frame of

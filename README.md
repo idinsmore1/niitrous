@@ -70,6 +70,7 @@ ras.save("ras.nii.gz")
 iso = img.resample(1.0, "cubic")            # 1 mm voxels; "nearest", "linear" (default) or "cubic"
 seg = mask.resample((1, 1, 2.5), "linear", is_label=True)   # labels are never blended
 nit.Image(array, affine).save("new.nii.gz", dtype="int16")   # automatically scaled to fit int16, matching nibabel
+img.save("small.nii.gz", dtype="auto")      # smallest integer type that holds every value exactly
 img.save("copy.mgz")                        # format inferred from the file extension
 ```
 
