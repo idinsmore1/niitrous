@@ -434,7 +434,14 @@ pub fn convert_with_progress(
             .zip(&reference_stems)
             .map(|(((series, stem), sidecar_stem), reference_stem)| {
                 let result = convert_series(series, settings).and_then(|volume| {
-                    write_volume(&volume, out_dir, stem, sidecar_stem, reference_stem, settings)
+                    write_volume(
+                        &volume,
+                        out_dir,
+                        stem,
+                        sidecar_stem,
+                        reference_stem,
+                        settings,
+                    )
                 });
                 progress(done.fetch_add(1, Ordering::Relaxed) + 1, all.len());
                 result
