@@ -46,7 +46,9 @@ class Settings:
     sidecar_per_instance: bool
     sidecar_exclude: list[str]
     sidecar_deidentify: bool
+    sidecar_naming: str | None
     reference_dicom: bool
+    reference_naming: str | None
     # Runtime
     on_error: Literal["skip", "raise"]
     threads: int

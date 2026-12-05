@@ -452,3 +452,20 @@ def test_reference_dicom_convert_and_volume_save(series_dir, tmp_path):
     # Can suppress writing it on save() even if populated on Volume.
     vol.save(tmp_path / "vol_no_ref.nii.gz", reference_dicom=False)
     assert not (tmp_path / "vol_no_ref.dcm").exists()
+
+
+def test_sidecar_and_reference_naming(series_dir, tmp_path):
+    [res] = nit.convert(
+        series_dir,
+        tmp_path / "out",
+        reference_dicom=True,
+        sidecar_naming="meta_{series_number}",
+        reference_naming="ref",
+    )
+    assert res.path == tmp_path / "out" / "7_body_ax_1.0.nii.gz"
+    assert res.sidecar_path == tmp_path / "out" / "meta_7.json"
+    assert res.reference_dicom_path == tmp_path / "out" / "ref.dcm"
+    assert res.sidecar_path.is_file() and res.reference_dicom_path.is_file()
+
+    with pytest.raises(nit.ConfigError, match="sidecar_naming"):
+        nit.convert(series_dir, tmp_path / "bad", sidecar_naming="{nope}")

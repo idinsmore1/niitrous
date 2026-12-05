@@ -106,7 +106,9 @@ def convert(
     files.
 
     ``naming`` sets the output filename template (default:
-    ``"{series_number}_{series_description_normalized}"``).
+    ``"{series_number}_{series_description_normalized}"``). ``sidecar_naming`` and
+    ``reference_naming`` optionally give the ``.json`` sidecar and reference ``.dcm``
+    their own template; by default they share the NIfTI file's stem.
 
     Pass ``progress=True`` to print a progress counter to stderr, or pass a callback
     ``progress(done, total)`` invoked from a worker thread as each series finishes.

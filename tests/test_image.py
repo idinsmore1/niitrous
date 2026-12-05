@@ -431,6 +431,27 @@ def test_save_dtype_without_scaling(tmp_path):
         nit.Image(np.zeros((2, 2, 2), np.complex64), np.eye(4)).save(tmp_path / "c.nii", dtype="int16")
 
 
+def test_save_dtype_auto(tmp_path):
+    labels = (np.arange(60) % 5).astype(np.float64).reshape(3, 4, 5)
+    path = nit.save(nit.Image(labels, np.eye(4)), tmp_path / "l.nii.gz", dtype="auto")
+    assert nibabel.load(path).get_data_dtype() == np.uint8
+    assert np.array_equal(nibabel.load(path).get_fdata(), labels)
+
+    # Scaled values decide: int16 stored with slope 0.5 has fractions, so it stays int16.
+    raw = nibabel.Nifti1Image(np.arange(60, dtype=np.int16).reshape(3, 4, 5), np.eye(4))
+    raw.header.set_slope_inter(0.5, -10)
+    nibabel.save(raw, tmp_path / "s.nii")
+    kept = nit.save(nit.load(tmp_path / "s.nii"), tmp_path / "s2.nii", dtype="auto")
+    assert nibabel.load(kept).get_data_dtype() == np.int16
+    assert np.array_equal(nibabel.load(kept).get_fdata(), nibabel.load(tmp_path / "s.nii").get_fdata())
+
+    # A lazy whole-number file narrows too; data with fractions keeps its type.
+    narrowed = nit.save(nit.load(tmp_path / "l.nii.gz"), tmp_path / "l2.nii", dtype="auto")
+    assert nibabel.load(narrowed).get_data_dtype() == np.uint8
+    frac = nit.save(nit.Image(labels + 0.5, np.eye(4)), tmp_path / "f.nii", dtype="auto")
+    assert nibabel.load(frac).get_data_dtype() == np.float64
+
+
 def test_thread_limits(tmp_path):
     data = np.arange(64 * 64 * 32, dtype=np.int16).reshape(64, 64, 32)
     image = nit.Image(data, np.eye(4))

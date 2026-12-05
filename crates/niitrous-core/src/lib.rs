@@ -255,12 +255,15 @@ pub fn read(sources: &[PathBuf], series_uid: Option<&str>, settings: &Settings) 
     })?
 }
 
-/// Writes a volume as `<stem><extension>` in `out_dir`, with its sidecar if enabled and,
+/// Writes a volume as `<stem><extension>` in `out_dir`, with its sidecar
+/// (`<sidecar_stem>.json`) and reference DICOM (`<reference_stem>.dcm`) if enabled and,
 /// for diffusion data, `<stem>.bval` and `<stem>.bvec`.
 pub fn write_volume(
     volume: &Volume,
     out_dir: &Path,
     stem: &str,
+    sidecar_stem: &str,
+    reference_stem: &str,
     settings: &Settings,
 ) -> Result<Outputs> {
     let nifti = out_dir.join(format!("{stem}{}", settings.compression.extension()));
@@ -281,7 +284,7 @@ pub fn write_volume(
     };
     nifti::write::write(&nifti, &image, &settings.write_options())?;
     let sidecar = if settings.sidecar {
-        let path = out_dir.join(format!("{stem}.json"));
+        let path = out_dir.join(format!("{sidecar_stem}.json"));
         let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
         serde_json::to_writer_pretty(file, &volume.meta)
             .map_err(|e| Error::Io(std::io::Error::other(e)))?;
@@ -291,7 +294,7 @@ pub fn write_volume(
     };
     let reference_dicom = match &volume.reference_dicom {
         Some(bytes) if settings.reference_dicom => {
-            let path = out_dir.join(format!("{stem}.dcm"));
+            let path = out_dir.join(format!("{reference_stem}.dcm"));
             std::fs::write(&path, bytes)?;
             Some(path)
         }
@@ -414,6 +417,12 @@ pub fn convert_with_progress(
             }
             None => (out, output_stems(&all, &settings.output_naming)?),
         };
+        let companion_stems = |template: &Option<String>| match template {
+            Some(template) => output_stems(&all, template),
+            None => Ok(stems.clone()),
+        };
+        let sidecar_stems = companion_stems(&settings.sidecar_naming)?;
+        let reference_stems = companion_stems(&settings.reference_naming)?;
         if !out_dir.as_os_str().is_empty() {
             std::fs::create_dir_all(out_dir)?;
         }
@@ -421,9 +430,19 @@ pub fn convert_with_progress(
         let results: Vec<Result<Outputs>> = all
             .par_iter()
             .zip(&stems)
-            .map(|(series, stem)| {
-                let result = convert_series(series, settings)
-                    .and_then(|volume| write_volume(&volume, out_dir, stem, settings));
+            .zip(&sidecar_stems)
+            .zip(&reference_stems)
+            .map(|(((series, stem), sidecar_stem), reference_stem)| {
+                let result = convert_series(series, settings).and_then(|volume| {
+                    write_volume(
+                        &volume,
+                        out_dir,
+                        stem,
+                        sidecar_stem,
+                        reference_stem,
+                        settings,
+                    )
+                });
                 progress(done.fetch_add(1, Ordering::Relaxed) + 1, all.len());
                 result
             })

@@ -105,9 +105,14 @@ pub struct Settings {
     pub sidecar_exclude: Vec<String>,
     /// Exclude common patient-identifying DICOM elements from the sidecar.
     pub sidecar_deidentify: bool,
+    /// Filename template for the sidecar, without extension. `None` uses the NIfTI's stem.
+    pub sidecar_naming: Option<String>,
     /// Write a header-only reference DICOM (`.dcm`, without pixel data) next to each
     /// NIfTI to serve as a metadata template when converting back to DICOM.
     pub reference_dicom: bool,
+    /// Filename template for the reference DICOM, without extension. `None` uses the
+    /// NIfTI's stem.
+    pub reference_naming: Option<String>,
 
     // --- runtime ----------------------------------------------------------------------
     pub on_error: OnError,
@@ -142,7 +147,9 @@ impl Default for Settings {
             sidecar_per_instance: true,
             sidecar_exclude: Vec::new(),
             sidecar_deidentify: false,
+            sidecar_naming: None,
             reference_dicom: false,
+            reference_naming: None,
             on_error: OnError::Skip,
             threads: 0,
             log_level: LogLevel::Warning,
@@ -308,6 +315,15 @@ impl Settings {
         }
         naming::validate_template(&self.output_naming)
             .map_err(|e| Error::Config(format!("invalid value for `output_naming`: {e}")))?;
+        for (key, template) in [
+            ("sidecar_naming", &self.sidecar_naming),
+            ("reference_naming", &self.reference_naming),
+        ] {
+            if let Some(template) = template {
+                naming::validate_template(template)
+                    .map_err(|e| Error::Config(format!("invalid value for `{key}`: {e}")))?;
+            }
+        }
         Ok(())
     }
 

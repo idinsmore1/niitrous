@@ -70,6 +70,7 @@ ras.save("ras.nii.gz")
 iso = img.resample(1.0, "cubic")            # 1 mm voxels; "nearest", "linear" (default) or "cubic"
 seg = mask.resample((1, 1, 2.5), "linear", is_label=True)   # labels are never blended
 nit.Image(array, affine).save("new.nii.gz", dtype="int16")   # automatically scaled to fit int16, matching nibabel
+img.save("small.nii.gz", dtype="auto")      # smallest integer type that holds every value exactly
 img.save("copy.mgz")                        # format inferred from the file extension
 ```
 
@@ -197,7 +198,9 @@ highest): built-in defaults, config file, `settings.override(...)`, and call arg
 | `sidecar_per_instance` | `true`      | Include header tags that vary across slices                    |
 | `sidecar_exclude`      | `[]`        | DICOM keywords or `(GGGG,EEEE)` tags to omit                   |
 | `sidecar_deidentify`   | `false`     | Strip common patient identifiers                               |
+| `sidecar_naming`       | `null`      | Filename template for the `.json` sidecar (`null` = NIfTI stem) |
 | `reference_dicom`      | `false`     | Write a header-only reference `.dcm` (no pixel data, new SOP Instance UID) next to each NIfTI. `sidecar_deidentify` drops the same direct identifiers as in the sidecar; dates, UIDs and private elements remain |
+| `reference_naming`     | `null`      | Filename template for the reference `.dcm` (`null` = NIfTI stem) |
 | `on_error`             | `"skip"`    | `"skip"` failed series or `"raise"` immediately                |
 | `threads`              | `0`         | Worker threads (`0` = `nit.set_threads`, else one per CPU core) |
 | `log_level`            | `"warning"` | `off`, `error`, `warning`, `info`, or `debug`                  |
