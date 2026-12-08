@@ -10,8 +10,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use dicom_core::dictionary::UidDictionary;
 use dicom_core::{Tag, VR};
-use dicom_dictionary_std::tags;
+use dicom_dictionary_std::{StandardSopClassDictionary, tags};
 use dicom_object::{DefaultDicomObject, InMemDicomObject, OpenFileOptions};
 use rayon::prelude::*;
 
@@ -195,41 +196,96 @@ pub fn collect_files(sources: &[PathBuf]) -> Result<Vec<PathBuf>> {
 }
 
 /// `common.is_dicom_file`: the `DICM` marker after the 128-byte preamble. With `force`,
-/// files without the marker are attempted anyway.
-fn has_dicom_marker(path: &Path) -> bool {
+/// files without the marker are attempted anyway. `Err` says why the file was rejected.
+fn check_dicom_marker(path: &Path) -> std::result::Result<(), String> {
     let mut buffer = [0u8; 132];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut buffer))
-        .is_ok_and(|()| &buffer[128..] == b"DICM")
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let read = file.read(&mut buffer).map_err(|e| e.to_string())?;
+    match read {
+        0 => Err("empty file".into()),
+        // `read` may return short on its own; retry for the rest.
+        _ if read < 132 && file.read_exact(&mut buffer[read..]).is_err() => {
+            Err("too short to be DICOM".into())
+        }
+        _ if &buffer[128..] != b"DICM" => Err("not DICOM (no DICM marker)".into()),
+        _ => Ok(()),
+    }
 }
 
-fn open(path: &Path, header_only: bool) -> Result<DefaultDicomObject> {
-    let mut options = OpenFileOptions::new();
-    if header_only {
-        options = options.read_until(tags::PIXEL_DATA);
-    }
-    options.open_file(path).map_err(|e| Error::DicomRead {
-        code: "MISSING_DICOM_FILES",
-        message: format!("cannot read {}: {e}", path.display()),
-        path: Some(path.to_owned()),
-    })
+fn open(path: &Path) -> Result<DefaultDicomObject> {
+    OpenFileOptions::new()
+        .open_file(path)
+        .map_err(|e| Error::DicomRead {
+            code: "MISSING_DICOM_FILES",
+            message: format!("cannot read {}: {e}", path.display()),
+            path: Some(path.to_owned()),
+        })
+}
+
+/// A file left out by [`read_headers`], and why.
+#[derive(Debug)]
+pub struct Skipped {
+    pub path: PathBuf,
+    pub reason: String,
+    /// Valid DICOM that is just not an image (structured reports, presentation states):
+    /// expected in study folders, unlike unreadable files.
+    pub non_imaging: bool,
 }
 
 /// Reads the headers of all imaging DICOM files among `files`, in parallel and in the
 /// given order. Files that are not DICOM, cannot be parsed or lack image geometry are
-/// skipped, as dicom2nifti does when organizing a directory.
-pub fn read_headers(files: &[PathBuf], force: bool) -> Vec<Header> {
-    files
+/// skipped, as dicom2nifti does when organizing a directory, and returned with the reason.
+pub fn read_headers(files: &[PathBuf], force: bool) -> (Vec<Header>, Vec<Skipped>) {
+    let results: Vec<std::result::Result<Header, Skipped>> = files
         .par_iter()
-        .filter_map(|path| {
-            if !force && !has_dicom_marker(path) {
-                return None;
+        .map(|path| {
+            let skip = |reason: String, non_imaging| Skipped {
+                path: path.clone(),
+                reason,
+                non_imaging,
+            };
+            if !force {
+                check_dicom_marker(path).map_err(|r| skip(r, false))?;
             }
-            let obj = open(path, true).ok()?;
+            let obj = OpenFileOptions::new()
+                .read_until(tags::PIXEL_DATA)
+                .open_file(path)
+                .map_err(|e| skip(e.to_string(), false))?;
             let header = Header::from_object(path, &obj);
-            header.is_valid_imaging().then_some(header)
+            if header.is_valid_imaging() {
+                return Ok(header);
+            }
+            // dicom-rs ends a data set quietly at EOF between elements, so a header cut
+            // short parses as a partial object; an image SOP class without geometry
+            // points to that rather than to a genuinely non-image object.
+            let sop_class = obj.meta().media_storage_sop_class_uid();
+            let is_image = StandardSopClassDictionary
+                .by_uid(sop_class)
+                .is_some_and(|e| e.name.contains("Image Storage"));
+            Err(if is_image {
+                skip(
+                    "image header incomplete (truncated?): no series UID, instance \
+                     number or slice geometry"
+                        .into(),
+                    false,
+                )
+            } else {
+                skip(
+                    format!("not an image (SOP class {sop_class}); nothing to convert"),
+                    true,
+                )
+            })
         })
-        .collect()
+        .collect();
+    let mut headers = Vec::new();
+    let mut skipped = Vec::new();
+    for result in results {
+        match result {
+            Ok(h) => headers.push(h),
+            Err(s) => skipped.push(s),
+        }
+    }
+    (headers, skipped)
 }
 
 /// Reads the given files in full, in parallel, keeping their order.
@@ -237,7 +293,7 @@ pub fn read_instances(files: &[PathBuf]) -> Result<Vec<Instance>> {
     files
         .par_iter()
         .map(|path| {
-            let obj = open(path, false)?;
+            let obj = open(path)?;
             Ok(Instance {
                 header: Header::from_object(path, &obj),
                 obj,

@@ -39,6 +39,27 @@ def test_directory_without_dicom_files(dicom_dir, tmp_path, call):
     assert raised.value.code == "NO_DICOM_FILES_FOUND"
 
 
+def test_unreadable_files_are_reported_not_silently_skipped(series_dir, capfd):
+    (series_dir / "empty.dcm").write_bytes(b"")
+    (series_dir / "notes.dcm").write_text("not a DICOM file\n" * 20)
+    # Cut a slice just before ImagePositionPatient: dicom-rs reads that as a complete,
+    # geometry-less object, so only the image SOP class gives the truncation away.
+    whole = next(series_dir.glob("slice_*.dcm")).read_bytes()
+    (series_dir / "truncated.dcm").write_bytes(whole[: whole.index(b"\x20\x00\x32\x00")])
+
+    assert len(nit.scan(series_dir)) == 1
+    err = capfd.readouterr().err
+    assert "empty.dcm: empty file" in err
+    assert "notes.dcm: not DICOM (no DICM marker)" in err
+    assert "truncated.dcm: image header incomplete" in err
+
+    nit.scan(series_dir, log_level="error")
+    assert capfd.readouterr().err == ""
+
+    with pytest.raises(nit.DicomReadError, match="empty file"):
+        nit.scan(series_dir / "empty.dcm")
+
+
 def test_missing_input_is_reported_before_anything_else(tmp_path):
     with pytest.raises(FileNotFoundError, match="nope"):
         nit.convert(tmp_path / "nope", tmp_path / "out")

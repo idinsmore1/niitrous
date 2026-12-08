@@ -215,6 +215,14 @@ def test_convert_reports_failures_per_series(tmp_path):
         nit.convert(tmp_path / "in", tmp_path / "out2", on_error="raise")
 
 
+def test_convert_raises_when_the_only_series_fails(tmp_path):
+    write_series(tmp_path / "in", slices=2, description="Scout")
+    with pytest.raises(nit.ValidationError):
+        nit.convert(tmp_path / "in", tmp_path / "out")
+    report = nit.convert(tmp_path / "in", tmp_path / "out", on_error="skip")
+    assert not report.ok and len(report.failed) == 1
+
+
 def test_same_name_series_do_not_overwrite_each_other(tmp_path):
     write_series(tmp_path / "in" / "a")
     write_series(tmp_path / "in" / "b", uid="1.2.826.0.1.3680043.8.498.2")

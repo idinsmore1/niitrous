@@ -5,7 +5,7 @@ members = ["crates/niitrous-io", "crates/niitrous-core", "crates/niitrous-cli", 
 default-members = ["crates/niitrous-io", "crates/niitrous-core", "crates/niitrous-cli"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -17,15 +17,15 @@ categories = ["science", "multimedia::images"]
 
 [workspace.dependencies]
 # The versions are what crates.io resolves; keep them equal to `workspace.package`.
-niitrous-io = { path = "crates/niitrous-io", version = "0.1.2" }
-niitrous-core = { path = "crates/niitrous-core", version = "0.1.2" }
-niitrous-cli = { path = "crates/niitrous-cli", version = "0.1.2" }
+niitrous-io = { path = "crates/niitrous-io", version = "0.1.3" }
+niitrous-core = { path = "crates/niitrous-core", version = "0.1.3" }
+niitrous-cli = { path = "crates/niitrous-cli", version = "0.1.3" }
 
 bzip2 = "0.6"
 bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 clap = { version = "4.6", features = ["derive"] }
 dicom-core = "0.10"
-dicom-dictionary-std = "0.10"
+dicom-dictionary-std = { version = "0.10", features = ["sop-class"] }
 dicom-object = "0.10"
 dicom-pixeldata = { version = "0.10", features = ["ndarray"] }
 crc32fast = "1.4"
