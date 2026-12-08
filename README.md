@@ -201,7 +201,7 @@ highest): built-in defaults, config file, `settings.override(...)`, and call arg
 | `sidecar_naming`       | `null`      | Filename template for the `.json` sidecar (`null` = NIfTI stem) |
 | `reference_dicom`      | `false`     | Write a header-only reference `.dcm` (no pixel data, new SOP Instance UID) next to each NIfTI. `sidecar_deidentify` drops the same direct identifiers as in the sidecar; dates, UIDs and private elements remain |
 | `reference_naming`     | `null`      | Filename template for the reference `.dcm` (`null` = NIfTI stem) |
-| `on_error`             | `"skip"`    | `"skip"` failed series or `"raise"` immediately                |
+| `on_error`             | `"skip"`    | `"skip"` failed series or `"raise"` immediately. In Python, a lone series that fails raises unless `on_error="skip"` is passed explicitly |
 | `threads`              | `0`         | Worker threads (`0` = `nit.set_threads`, else one per CPU core) |
 | `log_level`            | `"warning"` | `off`, `error`, `warning`, `info`, or `debug`                  |
 

@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rayon::prelude::*;
 
 pub use config::Settings;
-use config::{Compression, OnError, Orientation};
+use config::{Compression, LogLevel, OnError, Orientation};
 use dicom::read::{self, Header};
 pub use error::{Error, Result, ValidationCode, ValidationError};
 pub use niitrous_io::{each_voxel_type, map_voxel_type, nifti, resample};
@@ -49,7 +49,7 @@ fn in_pool<T: Send>(threads: usize, work: impl FnOnce() -> T + Send) -> Result<T
     niitrous_io::pool::install(threads, work).map_err(|e| Error::Config(e.to_string()))
 }
 
-fn no_dicom_files(sources: &[PathBuf]) -> Error {
+fn no_dicom_files(sources: &[PathBuf], skipped: &[read::Skipped]) -> Error {
     let shown: Vec<String> = sources
         .iter()
         .take(3)
@@ -57,7 +57,16 @@ fn no_dicom_files(sources: &[PathBuf]) -> Error {
         .collect();
     Error::DicomRead {
         code: "NO_DICOM_FILES_FOUND",
-        message: format!("no imaging DICOM files found in {}", shown.join(", ")),
+        message: match skipped.first() {
+            Some(s) => format!(
+                "no imaging DICOM files found in {} ({} skipped; first: {}: {})",
+                shown.join(", "),
+                skipped.len(),
+                s.path.display(),
+                s.reason
+            ),
+            None => format!("no imaging DICOM files found in {}", shown.join(", ")),
+        },
         path: sources.first().cloned(),
     }
 }
@@ -101,9 +110,20 @@ fn group_series(headers: Vec<Header>) -> Vec<Series> {
 
 fn scan_series(sources: &[PathBuf], settings: &Settings) -> Result<Vec<Series>> {
     let files = read::collect_files(sources)?;
-    let headers = read::read_headers(&files, settings.read_force);
+    let (headers, skipped) = read::read_headers(&files, settings.read_force);
     if headers.is_empty() {
-        return Err(no_dicom_files(sources));
+        return Err(no_dicom_files(sources, &skipped));
+    }
+    for s in &skipped {
+        let level = if s.non_imaging {
+            LogLevel::Info
+        } else {
+            LogLevel::Warning
+        };
+        if settings.log_level >= level {
+            let label = if s.non_imaging { "info" } else { "warning" };
+            eprintln!("{label}: skipped {}: {}", s.path.display(), s.reason);
+        }
     }
     Ok(group_series(headers))
 }

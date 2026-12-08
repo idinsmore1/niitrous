@@ -99,7 +99,8 @@ def convert(
     Returns a :class:`Report` containing one :class:`SeriesResult` per series. By
     default, failed series are recorded in the report while remaining series continue
     converting. Call ``report.raise_for_errors()`` or pass ``on_error="raise"`` to
-    fail immediately instead.
+    fail immediately instead. When ``src`` holds only one series, a failure raises
+    unless ``on_error="skip"`` is passed explicitly.
 
     A ``.json`` sidecar containing DICOM metadata is written alongside each NIfTI file
     unless ``sidecar=False``. Diffusion series also produce ``.bval`` and ``.bvec``
@@ -122,4 +123,8 @@ def convert(
     resolved = _settings.resolve(settings, options)
     callback = _progress_bar if progress is True else (progress or None)
     raw = _core.convert(_sources(src), os.fspath(Path(out)), resolved, callback)
-    return Report([SeriesResult._from_core(entry) for entry in raw])
+    report = Report([SeriesResult._from_core(entry) for entry in raw])
+    # Skipping only helps the other series; with just one, a failure would go unnoticed.
+    if len(report) == 1 and "on_error" not in options:
+        report.raise_for_errors()
+    return report
